@@ -15042,6 +15042,31 @@ function drawStartMarks(){
   // del seguimiento, pero este lector no analiza bolas ni requiere activarlo.
   function videoReplayFramesWorker(){
     let input=null,sink=null,times=[],ends=[],canvas=null;
+    let sequential=false,iterator=null,lastRead=-Infinity,cacheLimit=2;
+    const cache=new Map(),stamp=t=>Math.round(t*1e6);
+    // Algunos WebM de MediaRecorder separan audio/video en bloques sin un
+    // índice de claves completo. La búsqueda puntual puede devolver null aun
+    // existiendo el cuadro. Leer desde el principio recupera esas dependencias.
+    async function readSequential(time){
+      const key=stamp(time);
+      if(cache.has(key))return cache.get(key);
+      if(!iterator||time<lastRead-.000003){
+        if(iterator)await iterator.return();
+        iterator=sink.samples()[Symbol.asyncIterator]();lastRead=-Infinity;
+      }
+      let lastProgress=performance.now();
+      for(;;){
+        const item=await iterator.next();
+        if(item.done){iterator=null;throw new Error('No se encontró la imagen solicitada al recorrer el video.');}
+        const sample=item.value,k=stamp(sample.timestamp);lastRead=sample.timestamp;
+        if(cache.has(k))cache.get(k).close();
+        cache.delete(k);cache.set(k,sample);
+        while(cache.size>cacheLimit){const first=cache.keys().next().value;cache.get(first).close();cache.delete(first);}
+        if(Math.abs(sample.timestamp-time)<=.000003)return sample;
+        if(sample.timestamp>time+.000003)throw new Error('La imagen solicitada no está presente en la grabación.');
+        if(performance.now()-lastProgress>100){self.postMessage({type:'progress'});lastProgress=performance.now();}
+      }
+    }
     self.onmessage=async({data})=>{
       try{
         if(data.type==='index'){
@@ -15065,6 +15090,7 @@ function drawStartMarks(){
           sink=new VideoSampleSink(track);
           const width=await track.getDisplayWidth(),height=await track.getDisplayHeight();
           canvas=new OffscreenCanvas(width,height);
+          cacheLimit=Math.max(2,Math.min(48,Math.floor(64*1024*1024/(width*height*4))));
           self.postMessage({type:'ready',times:new Float64Array(times),ends:new Float64Array(ends)});
         }else if(data.type==='frame'){
           const {index,id}=data;
@@ -15072,16 +15098,22 @@ function drawStartMarks(){
           const t=times[index],end=index+1<times.length?times[index+1]:ends[index];
           // Buscar dentro del intervalo evita redondeos en su frontera inicial.
           const at=t+Math.max(0,Math.min(.00005,(end-t)/4));
-          const sample=await sink.getSample(at);
-          if(!sample) throw new Error('No se pudo leer el cuadro solicitado.');
+          let sample=null;
+          if(!sequential){
+            try{sample=await sink.getSample(at);}catch{}
+            if(!sample||Math.abs(sample.timestamp-t)>.000003){
+              if(sample)sample.close();sample=null;sequential=true;
+            }
+          }
+          if(sequential)sample=await readSequential(t);
           try{
             if(Math.abs(sample.timestamp-t)>.000003) throw new Error('El cuadro leído no coincide con el solicitado.');
             sample.draw(canvas.getContext('2d'),0,0,canvas.width,canvas.height);
             const bitmap=canvas.transferToImageBitmap();
-            self.postMessage({type:'frame',id,index,time:sample.timestamp,bitmap},[bitmap]);
-          }finally{sample.close();}
+            self.postMessage({type:'frame',id,index,time:sample.timestamp,method:sequential?'sequential':'direct',bitmap},[bitmap]);
+          }finally{if(!sequential)sample.close();}
         }
-      }catch(error){self.postMessage({type:'error',message:String(error&&error.message||error)});}
+      }catch(error){self.postMessage({type:data.type==='frame'?'frame-error':'error',id:data.id,message:String(error&&error.message||error)});}
     };
   }
 
@@ -15093,12 +15125,13 @@ function drawStartMarks(){
     }
     const note=ids('videoReplayFrameNote');if(!note)return;
     note.textContent=!f?'':f.status==='error'?f.error:f.status==='loading'?'Preparando recorrido cuadro a cuadro…'
+      :f.readError?f.readError
       :f.shown>=0?'Cuadro '+(f.shown+1)+' de '+f.times.length+' · ← / →'
       :'Recorrido cuadro a cuadro listo · ← / →';
   }
   function videoReplayFramesCancel(){
     const f=videoReplayFrames;if(!f)return;
-    f.epoch++;f.target=-1;f.shown=-1;f.seekTime=null;
+    f.epoch++;f.target=-1;f.shown=-1;f.seekTime=null;f.readError='';
     if(f.picture){f.picture.width=f.picture.height=1;f.picture=null;}
     videoReplayRender.last=null;videoReplayFramesUi();
   }
@@ -15122,7 +15155,7 @@ function drawStartMarks(){
   function videoReplayFramesStart(blob,url){
     videoReplayFramesReset();
     const f=videoReplayFrames={url,status:'loading',times:[],ends:[],worker:null,timer:0,
-      pending:null,serial:0,epoch:0,target:-1,shown:-1,picture:null,seekTime:null,error:''};
+      pending:null,serial:0,epoch:0,target:-1,shown:-1,picture:null,seekTime:null,error:'',readError:'',readerMethod:null};
     videoReplayFramesUi();
     let workerUrl;
     try{
@@ -15138,6 +15171,15 @@ function drawStartMarks(){
           f.times=data.times;f.ends=data.ends;f.status='ready';videoReplayFramesUi();return;
         }
         if(data.type==='error'){videoReplayFramesFail(f,data.message);return;}
+        if(data.type==='frame-error'){
+          const pending=f.pending;f.pending=null;
+          if(pending&&pending.id===data.id&&pending.epoch===f.epoch&&f.target===pending.index){
+            f.target=f.shown;
+            f.readError='No se pudo mostrar ese cuadro. Puede reintentar con las flechas o elegir otro punto del video.';
+            videoReplayFramesUi();
+          }else videoReplayFramesPump();
+          return;
+        }
         if(data.type!=='frame')return;
         const pending=f.pending;f.pending=null;
         const playback=ids('videoReplayPlayback');
@@ -15148,6 +15190,7 @@ function drawStartMarks(){
           f.picture.width=data.bitmap.width;f.picture.height=data.bitmap.height;
           f.picture.getContext('2d').drawImage(data.bitmap,0,0);
           f.shown=data.index;
+          f.readerMethod=data.method;f.readError='';
           const start=f.times[data.index],end=data.index+1<f.times.length?f.times[data.index+1]:f.ends[data.index];
           const at=clamp(start+Math.max(0,Math.min(.00005,(end-start)/4)),0,videoReplayDuration());
           f.seekTime=at;playback.currentTime=at;
@@ -15181,22 +15224,22 @@ function drawStartMarks(){
     }
     const time=videoReplayView.mediaTime!==null&&!playback.seeking?videoReplayView.mediaTime:playback.currentTime;
     playback.pause();
+    f.readError='';
     const current=f.target>=0?f.target:videoReplayFramesAt(f.times,time);
     f.target=clamp(current+(dir<0?-1:1),0,f.times.length-1);
     videoReplayFramesPump();
   }
   function videoReplayFramesBind(playback){
-    playback.addEventListener('play',videoReplayFramesCancel);
+    playback.addEventListener('play',()=>{if(!playback.paused)videoReplayFramesCancel();});
     playback.addEventListener('emptied',videoReplayFramesReset);
     playback.addEventListener('seeking',()=>{
       const f=videoReplayFrames;if(!f)return;
       if(f.seekTime!==null&&Math.abs(playback.currentTime-f.seekTime)<.00001)return;
       videoReplayFramesCancel();
     });
-    playback.addEventListener('seeked',()=>{
-      const f=videoReplayFrames;
-      if(f&&f.seekTime!==null&&Math.abs(playback.currentTime-f.seekTime)<.00001)f.seekTime=null;
-    });
+    // Conservar el último destino interno hasta otra acción. Chrome puede
+    // entregar un seeked anterior después de solicitar el siguiente cuadro;
+    // borrarlo allí haría pasar el nuevo seeking por un desplazamiento externo.
   }
 
 
