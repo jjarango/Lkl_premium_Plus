@@ -2148,7 +2148,7 @@
 <details id="tecladoAyuda" style="margin-top:10px;">
 <summary style="cursor:pointer;">Klavye ve dışa aktarma seçenekleri</summary>
 <p class="small">Uygulama sekmesi seçiliyken, sesli komutlar kapalı olsa da kısayollar çalışır. Bir alana yazarken veya açılır listeyi kullanırken çalışmazlar.</p>
-<p class="small">G: başka bir vuruş kaydet veya kamerayı aç. 1 / 2 / 3: 5 / 10 / 15 saniyelik geri sayım. D: kaydı durdur. DD: kaydı durdur ve topları yeniden yerleştir (bir saniye içinde iki kez basın). Kayıt sırasında V: kaydı durdur ve topları yeniden yerleştir. R: oynat. E: verilerle birlikte seçilen klasöre aktar. O: aynı klasöre verisiz kaydet (Original). V: topları yeniden yerleştir. C: masanın görüntüsünü al. W: geri sayım başlamadan önce kameranın geçerli renk ayarlarını kaydet. M: sesli komutları kapat veya aç. T: yörünge takibi. Boşluk: duraklat veya devam et. L: normal, yarım veya çeyrek hız. X: video penceresini ya da yerleştirme ekranını her basışta bir tane kapat. Esc de video penceresini kapatır.</p>
+<p class="small">G: başka bir vuruş kaydet veya kamerayı aç. 1 / 2 / 3: 5 / 10 / 15 saniyelik geri sayım. D: kaydı durdur. DD: kaydı durdur ve topları yeniden yerleştir (bir saniye içinde iki kez basın). Kayıt sırasında V: kaydı durdur ve topları yeniden yerleştir. R: oynat. E: verilerle birlikte seçilen klasöre aktar. O: aynı klasöre verisiz kaydet (Original). V: topları yeniden yerleştir. C: masanın görüntüsünü al. W: geri sayım başlamadan önce kameranın geçerli renk ayarlarını kaydet. M: sesli komutları kapat veya aç. T: yörünge takibi. Boşluk: duraklat veya devam et. ← / →: duraklat ve bir kare geri veya ileri git. L: normal, yarım veya çeyrek hız. X: video penceresini ya da yerleştirme ekranını her basışta bir tane kapat. Esc de video penceresini kapatır.</p>
 <button id="tecladoCarpetaBtn" type="button">Dışa aktarma klasörünü seç veya değiştir</button>
 <p id="tecladoCarpetaEstado" class="small" role="status" aria-live="polite" style="margin:8px 0; overflow-wrap:anywhere;">Klasör seçilmedi.</p>
 <button id="exportPrefijoBtn" type="button">Video dosyası adı için ön ek belirle</button>
@@ -2228,11 +2228,12 @@
 </div>
 <div class="videoReplayGroup" id="videoReplayPlaybackPanel" style="display:none">
 <h3>Pozisyonun incelenmesi</h3>
+<p class="small" id="videoReplayFrameNote" role="status"></p>
 <input id="videoReplayScrub" max="1000" min="0" step="1" type="range" value="0"/>
 <div class="videoReplayRow">
 <button id="videoReplayPlayBtn" type="button">Oynat</button>
-<button id="videoReplayStepBack" title="Bir kare geri" type="button">−1 kare</button>
-<button id="videoReplayStepFwd" title="Un cuadro adelante" type="button">+1 kare</button>
+<button id="videoReplayStepBack" title="Bir kare geri (←)" aria-keyshortcuts="ArrowLeft" type="button">−1 kare</button>
+<button id="videoReplayStepFwd" title="Bir kare ileri (→)" aria-keyshortcuts="ArrowRight" type="button">+1 kare</button>
 </div>
 <div class="videoReplayRow">
 <label style="display:flex; gap:8px; align-items:center;"><span class="small">Hız</span><select id="videoReplaySpeed" style="flex:1"><option value="0.25">0.25×</option><option value="0.5">0.5×</option><option selected="" value="1">1×</option></select></label>
@@ -15037,6 +15038,211 @@ function drawStartMarks(){
     focusTouched:false
   };
 
+  // Índice de presentación y lectura puntual. Se reutiliza la biblioteca local
+  // del seguimiento, pero este lector no analiza bolas ni requiere activarlo.
+  function videoReplayFramesWorker(){
+    let input=null,sink=null,times=[],ends=[],canvas=null;
+    let sequential=false,iterator=null,lastRead=-Infinity,cacheLimit=2;
+    const cache=new Map(),stamp=t=>Math.round(t*1e6);
+    // Algunos WebM de MediaRecorder separan audio/video en bloques sin un
+    // índice de claves completo. La búsqueda puntual puede devolver null aun
+    // existiendo el cuadro. Leer desde el principio recupera esas dependencias.
+    async function readSequential(time){
+      const key=stamp(time);
+      if(cache.has(key))return cache.get(key);
+      if(!iterator||time<lastRead-.000003){
+        if(iterator)await iterator.return();
+        iterator=sink.samples()[Symbol.asyncIterator]();lastRead=-Infinity;
+      }
+      let lastProgress=performance.now();
+      for(;;){
+        const item=await iterator.next();
+        if(item.done){iterator=null;throw new Error("Video okunurken istenen kare bulunamadı.");}
+        const sample=item.value,k=stamp(sample.timestamp);lastRead=sample.timestamp;
+        if(cache.has(k))cache.get(k).close();
+        cache.delete(k);cache.set(k,sample);
+        while(cache.size>cacheLimit){const first=cache.keys().next().value;cache.get(first).close();cache.delete(first);}
+        if(Math.abs(sample.timestamp-time)<=.000003)return sample;
+        if(sample.timestamp>time+.000003)throw new Error("İstenen kare kayıtta bulunmuyor.");
+        if(performance.now()-lastProgress>100){self.postMessage({type:'progress'});lastProgress=performance.now();}
+      }
+    }
+    self.onmessage=async({data})=>{
+      try{
+        if(data.type==='index'){
+          const {Input,BlobSource,MP4,WEBM,MATROSKA,EncodedPacketSink,VideoSampleSink}=Mediabunny;
+          input=new Input({source:new BlobSource(data.blob),formats:[MP4,WEBM,MATROSKA].filter(Boolean)});
+          const track=await input.getPrimaryVideoTrack();
+          if(!track || !await track.canDecode()) throw new Error("Bu video biçimi kare kare okunamıyor.");
+          const rows=[];let last=performance.now();
+          for await(const packet of new EncodedPacketSink(track).packets(undefined,undefined,{metadataOnly:true})){
+            if(Number.isFinite(packet.timestamp) && packet.timestamp>=0){
+              rows.push([Math.round(packet.timestamp*1e6)/1e6,packet.timestamp+Math.max(0,packet.duration||0)]);
+            }
+            if(performance.now()-last>100){self.postMessage({type:'progress'});await new Promise(r=>setTimeout(r,0));last=performance.now();}
+          }
+          rows.sort((a,b)=>a[0]-b[0]);
+          for(const [t,end] of rows){
+            if(times.length && t===times.at(-1)){ends[ends.length-1]=Math.max(ends.at(-1),end);continue;}
+            times.push(t);ends.push(end);
+          }
+          if(!times.length) throw new Error("Kayıtta hiçbir kare bulunamadı.");
+          sink=new VideoSampleSink(track);
+          const width=await track.getDisplayWidth(),height=await track.getDisplayHeight();
+          canvas=new OffscreenCanvas(width,height);
+          cacheLimit=Math.max(2,Math.min(48,Math.floor(64*1024*1024/(width*height*4))));
+          self.postMessage({type:'ready',times:new Float64Array(times),ends:new Float64Array(ends)});
+        }else if(data.type==='frame'){
+          const {index,id}=data;
+          if(!sink || !Number.isInteger(index) || index<0 || index>=times.length) throw new Error("İstenen kare videonun dışında.");
+          const t=times[index],end=index+1<times.length?times[index+1]:ends[index];
+          // Buscar dentro del intervalo evita redondeos en su frontera inicial.
+          const at=t+Math.max(0,Math.min(.00005,(end-t)/4));
+          let sample=null;
+          if(!sequential){
+            try{sample=await sink.getSample(at);}catch{}
+            if(!sample||Math.abs(sample.timestamp-t)>.000003){
+              if(sample)sample.close();sample=null;sequential=true;
+            }
+          }
+          if(sequential)sample=await readSequential(t);
+          try{
+            if(Math.abs(sample.timestamp-t)>.000003) throw new Error("Okunan kare istenen kareyle eşleşmiyor.");
+            sample.draw(canvas.getContext('2d'),0,0,canvas.width,canvas.height);
+            const bitmap=canvas.transferToImageBitmap();
+            self.postMessage({type:'frame',id,index,time:sample.timestamp,method:sequential?'sequential':'direct',bitmap},[bitmap]);
+          }finally{if(!sequential)sample.close();}
+        }
+      }catch(error){self.postMessage({type:data.type==='frame'?'frame-error':'error',id:data.id,message:String(error&&error.message||error)});}
+    };
+  }
+
+  let videoReplayFrames=null;
+  function videoReplayFramesUi(){
+    const f=videoReplayFrames,ready=!!(f&&f.status==='ready'&&f.url===videoReplay.blobUrl);
+    for(const id of ['videoReplayStepBack','videoReplayStepFwd']){
+      const b=ids(id);if(b)b.disabled=!ready||videoReplay.exporting||videoReplay.mode!=='replay';
+    }
+    const note=ids('videoReplayFrameNote');if(!note)return;
+    note.textContent=!f?'':f.status==='error'?f.error:f.status==='loading'?"Kare kare gezinme hazırlanıyor…"
+      :f.readError?f.readError
+      :f.shown>=0?"Kare "+(f.shown+1)+" / "+f.times.length+' · ← / →'
+      :"Kare kare gezinme hazır · ← / →";
+  }
+  function videoReplayFramesCancel(){
+    const f=videoReplayFrames;if(!f)return;
+    f.epoch++;f.target=-1;f.shown=-1;f.seekTime=null;f.readError='';
+    if(f.picture){f.picture.width=f.picture.height=1;f.picture=null;}
+    videoReplayRender.last=null;videoReplayFramesUi();
+  }
+  function videoReplayFramesReset(){
+    const f=videoReplayFrames;
+    videoReplayFramesCancel();videoReplayFrames=null;
+    if(f){clearTimeout(f.timer);if(f.worker)f.worker.terminate();}
+    videoReplayFramesUi();
+  }
+  function videoReplayFramesFail(f,message){
+    if(videoReplayFrames!==f)return;
+    videoReplayFramesCancel();clearTimeout(f.timer);if(f.worker)f.worker.terminate();
+    f.worker=null;f.pending=null;f.status='error';
+    f.error="Kare kare gezinme hazırlanamadı. "+message+" Normal oynatma hâlâ kullanılabilir.";
+    videoReplayFramesUi();
+  }
+  function videoReplayFramesWatch(f){
+    clearTimeout(f.timer);
+    f.timer=setTimeout(()=>videoReplayFramesFail(f,"Okuma çok uzun sürdü."),30000);
+  }
+  function videoReplayFramesStart(blob,url){
+    videoReplayFramesReset();
+    const f=videoReplayFrames={url,status:'loading',times:[],ends:[],worker:null,timer:0,
+      pending:null,serial:0,epoch:0,target:-1,shown:-1,picture:null,seekTime:null,error:'',readError:'',readerMethod:null};
+    videoReplayFramesUi();
+    let workerUrl;
+    try{
+      const library=JSON.parse(ids('videoReplayTraceWorkerSource').textContent);
+      // Sustituir el receptor del worker, manteniendo intacto el seguimiento existente.
+      workerUrl=URL.createObjectURL(new Blob([library,'\n(',videoReplayFramesWorker.toString(),')();'],{type:'text/javascript'}));
+      f.worker=new Worker(workerUrl);
+      f.worker.onmessage=({data})=>{
+        if(videoReplayFrames!==f||f.url!==videoReplay.blobUrl){if(data.bitmap)data.bitmap.close();return;}
+        if(data.type==='progress'){videoReplayFramesWatch(f);return;}
+        clearTimeout(f.timer);
+        if(data.type==='ready'){
+          f.times=data.times;f.ends=data.ends;f.status='ready';videoReplayFramesUi();return;
+        }
+        if(data.type==='error'){videoReplayFramesFail(f,data.message);return;}
+        if(data.type==='frame-error'){
+          const pending=f.pending;f.pending=null;
+          if(pending&&pending.id===data.id&&pending.epoch===f.epoch&&f.target===pending.index){
+            f.target=f.shown;
+            f.readError="Bu kare gösterilemedi. Ok tuşlarıyla yeniden deneyebilir veya videoda başka bir konum seçebilirsiniz.";
+            videoReplayFramesUi();
+          }else videoReplayFramesPump();
+          return;
+        }
+        if(data.type!=='frame')return;
+        const pending=f.pending;f.pending=null;
+        const playback=ids('videoReplayPlayback');
+        if(pending&&pending.id===data.id&&pending.epoch===f.epoch&&f.target===data.index
+          &&videoReplay.mode==='replay'&&!videoReplay.exporting&&playback&&playback.paused){
+          // Un canvas mantiene la orientación de los filtros WebGL existentes.
+          if(!f.picture)f.picture=document.createElement('canvas');
+          f.picture.width=data.bitmap.width;f.picture.height=data.bitmap.height;
+          f.picture.getContext('2d').drawImage(data.bitmap,0,0);
+          f.shown=data.index;
+          f.readerMethod=data.method;f.readError='';
+          const start=f.times[data.index],end=data.index+1<f.times.length?f.times[data.index+1]:f.ends[data.index];
+          const at=clamp(start+Math.max(0,Math.min(.00005,(end-start)/4)),0,videoReplayDuration());
+          f.seekTime=at;playback.currentTime=at;
+          videoReplayRender.last=null;syncVideoReplayScrub();videoReplayFramesUi();
+        }
+        data.bitmap.close();videoReplayFramesPump();
+      };
+      f.worker.onerror=event=>{event.preventDefault();videoReplayFramesFail(f,event.message||"Kare okuyucu başlatılamadı.");};
+      f.worker.onmessageerror=()=>videoReplayFramesFail(f,"Görüntü alınamadı.");
+      videoReplayFramesWatch(f);f.worker.postMessage({type:'index',blob});
+    }catch(error){videoReplayFramesFail(f,error.message);}
+    finally{if(workerUrl)URL.revokeObjectURL(workerUrl);}
+  }
+  function videoReplayFramesAt(times,time){
+    let lo=0,hi=times.length;
+    while(lo<hi){const mid=(lo+hi)>>>1;if(times[mid]<=time+.000003)lo=mid+1;else hi=mid;}
+    return Math.max(0,lo-1);
+  }
+  function videoReplayFramesPump(){
+    const f=videoReplayFrames;
+    if(!f||f.status!=='ready'||f.pending||f.target<0||f.shown===f.target)return;
+    f.pending={id:++f.serial,epoch:f.epoch,index:f.target};
+    videoReplayFramesWatch(f);
+    f.worker.postMessage({type:'frame',id:f.pending.id,index:f.target});
+  }
+  function videoReplayStepFrame(dir){
+    if(!tecladoRevision()||videoReplay.exporting)return;
+    const f=videoReplayFrames,playback=ids('videoReplayPlayback');
+    if(!f||f.status!=='ready'||f.url!==videoReplay.blobUrl){
+      tecladoAvisar(dir<0?'←':'→',f&&f.status==='error'?f.error:"Kare kare gezinme hazırlığının tamamlanmasını bekleyin.");return;
+    }
+    const time=videoReplayView.mediaTime!==null&&!playback.seeking?videoReplayView.mediaTime:playback.currentTime;
+    playback.pause();
+    f.readError='';
+    const current=f.target>=0?f.target:videoReplayFramesAt(f.times,time);
+    f.target=clamp(current+(dir<0?-1:1),0,f.times.length-1);
+    videoReplayFramesPump();
+  }
+  function videoReplayFramesBind(playback){
+    playback.addEventListener('play',()=>{if(!playback.paused)videoReplayFramesCancel();});
+    playback.addEventListener('emptied',videoReplayFramesReset);
+    playback.addEventListener('seeking',()=>{
+      const f=videoReplayFrames;if(!f)return;
+      if(f.seekTime!==null&&Math.abs(playback.currentTime-f.seekTime)<.00001)return;
+      videoReplayFramesCancel();
+    });
+    // Conservar el último destino interno hasta otra acción. Chrome puede
+    // entregar un seeked anterior después de solicitar el siguiente cuadro;
+    // borrarlo allí haría pasar el nuevo seeking por un desplazamiento externo.
+  }
+
+
   function loadVideoCalibration(){
     try{
       const raw = localStorage.getItem(VIDEO_CALIB_STORAGE_KEY);
@@ -17274,6 +17480,9 @@ function drawStartMarks(){
     const source = videoReplay.mode === 'replay' ? ids('videoReplayPlayback') : ids('videoReplayLive');
     const vw = source ? source.videoWidth : 0;
     const vh = source ? source.videoHeight : 0;
+    const exactFrame = replay && source && source.paused && videoReplayFrames
+      && videoReplayFrames.url===videoReplay.blobUrl && videoReplayFrames.shown>=0 ? videoReplayFrames.picture : null;
+    const picture = exactFrame || source;
 
     const paneW = pane.clientWidth, paneH = pane.clientHeight;
     if(!paneW || !paneH) return;
@@ -17304,7 +17513,7 @@ function drawStartMarks(){
       !!(ids('showNumLlegada') && ids('showNumLlegada').checked),
       !!(ids('showNumAtaque') && ids('showNumAtaque').checked)] : null;
     const imageTone = replay ? videoReplay.recordedTone : streamImageTone(videoReplay.stream);
-    const firma = [source, source && source.currentSrc, frame, imageTone,
+    const firma = [source, picture, source && source.currentSrc, frame, imageTone,
       source && source.readyState, source && source.seeking, source && source.paused,
       vw, vh, cw, ch, dpr, videoReplay.mode, videoReplay.blobUrl, calib,
       calib && calib.k1, calib && calib.dewarp, calib && calib.rectified,
@@ -17337,7 +17546,7 @@ function drawStartMarks(){
         if(rc.ok && Hh){
           try{
             const k1r = Number.isFinite(videoReplay.calib.k1) ? videoReplay.calib.k1 : 0;
-            rc.render(source, Math.max(2, Math.round(cw*dpr)), Math.max(2, Math.round(ch*dpr)), k1r, cw/ch, Hh);
+            rc.render(picture, Math.max(2, Math.round(cw*dpr)), Math.max(2, Math.round(ch*dpr)), k1r, cw/ch, Hh);
             g.drawImage(cameraColorFrame(rc.canvas,imageTone), 0, 0, cw, ch);
             pintado = true; traceView = 'rectified';
           }catch{}
@@ -17346,12 +17555,12 @@ function drawStartMarks(){
       if(!pintado){
         // Con "Enderezar lente" activo, el cuadro visible es el corregido
         // por el enderezador WebGL; si algo falla, se cae al crudo.
-        let cuadro = source;
+        let cuadro = picture;
         if(videoReplayDewarpActive()){
           const dw = getVideoDewarper('pantalla');
           if(dw.ok){
             try{
-              dw.render(source, Math.max(2, Math.round(cw*dpr)), Math.max(2, Math.round(ch*dpr)), videoReplay.calib.k1, vw/vh);
+              dw.render(picture, Math.max(2, Math.round(cw*dpr)), Math.max(2, Math.round(ch*dpr)), videoReplay.calib.k1, vw/vh);
               cuadro = dw.canvas; traceView = 'dewarped';
             }catch{}
           }
@@ -17426,8 +17635,8 @@ function drawStartMarks(){
     } else if(videoReplay.mode === 'replay'){
       const chk = ids('videoReplayShowGuide');
       if(!chk || chk.checked) drawVideoReplayViewGuide(g,cw,ch,dpr,guideKey);
-      const time=!source.paused && !source.seeking && videoReplayView.mediaTime!==null
-        ? videoReplayView.mediaTime : source.currentTime;
+      const time=exactFrame ? videoReplayFrames.times[videoReplayFrames.shown]
+        : !source.paused && !source.seeking && videoReplayView.mediaTime!==null ? videoReplayView.mediaTime : source.currentTime;
       drawVideoReplayTrace(g, cw, ch, time, traceView);
       syncVideoReplayScrub();
     }
@@ -17602,7 +17811,7 @@ function drawStartMarks(){
 
 
   function setVideoReplayMode(mode){
-    if(mode !== 'replay') videoReplayRescueReset();
+    if(mode !== 'replay'){videoReplayRescueReset();videoReplayFramesReset();}
     if(mode !== 'replay'){videoReplayDownloadReadyCancel();videoReplayDoneCancel();}
     videoReplayReadyCancel();
     if(mode === 'record' && videoReplay.mode !== 'record') videoReplayTraceNewRecording();
@@ -17702,6 +17911,7 @@ function drawStartMarks(){
   }
 
   function closeVideoReplayModal(){
+    videoReplayFramesReset();
     videoReplayDoneCancel();
     videoReplayRescueReset();
     videoReplayDownloadReadyCancel();
@@ -17918,6 +18128,7 @@ function drawStartMarks(){
   }
 
   function beginVideoReplayRecordingNow(){
+    videoReplayFramesReset();
     tecladoDobleDLimpiar();
     videoReplayRescueReset();
     videoReplayDownloadReadyCancel();
@@ -18028,6 +18239,7 @@ function drawStartMarks(){
       videoReplay.duration=duration;
       if(Math.abs(duration-elapsed)>.8) videoReplay.recordingIssue=videoReplay.recordingIssue||"Dosya süresi kayıt süresiyle eşleşmiyor. Orijinal kaydı kontrol edin: bir bölüm eksik olabilir.";
       if(videoReplay.recordingIssue){setVideoReplayStatus(videoReplay.recordingIssue,'bad');return;}
+      videoReplayFramesStart(blob,url);
       setVideoReplayStatus("Kayıt hazır. Uygulamayı planlanan Vuruş ve Varış noktalarıyla karşılaştırmak için oynatın, kare kare ilerleyin veya ağır çekimi kullanın.",'good');
       videoReplayDownloadReadyEnqueue('plain',check,url);
       if(videoReplayTrace.enabled) videoReplayTraceAnalyze();else videoReplayTraceUi();
@@ -18280,7 +18492,7 @@ function drawStartMarks(){
   }
 
   function setVideoReplayExportUi(busy, withData=true){
-    if(busy){videoReplayDownloadReadyCancel();videoReplayDoneCancel();}
+    if(busy){videoReplayFramesCancel();videoReplayDownloadReadyCancel();videoReplayDoneCancel();}
     const exportBtn=ids('videoReplayExportBtn'), cleanBtn=ids('videoReplayDownloadBtn');
     if(exportBtn){exportBtn.disabled=busy;exportBtn.textContent=busy&&withData?"Dışa aktarılıyor…":"Verilerle indir";}
     if(cleanBtn) cleanBtn.textContent=busy&&!withData?"Dışa aktarılıyor…":"Verisiz indir";
@@ -18294,7 +18506,7 @@ function drawStartMarks(){
       if(busy){el.dataset.exportWasDisabled=el.disabled?'1':'0';el.disabled=true;}
       else if('exportWasDisabled' in el.dataset){el.disabled=el.dataset.exportWasDisabled==='1';delete el.dataset.exportWasDisabled;}
     }
-    videoReplayRender.last=null;videoReplayTraceUi();
+    videoReplayRender.last=null;videoReplayTraceUi();videoReplayFramesUi();
   }
 
   // El archivo original queda intacto. La exportación sigue a cada imagen
@@ -18823,14 +19035,9 @@ function drawStartMarks(){
 
     const stepBack = ids('videoReplayStepBack');
     const stepFwd = ids('videoReplayStepFwd');
-    const frameStep = dir => {
-      if(!playback || !playback.src) return;
-      playback.pause();
-      const d = videoReplayDuration() || Infinity;
-      playback.currentTime = clamp(playback.currentTime + dir/30, 0, d);
-    };
-    if(stepBack) stepBack.addEventListener('click', () => frameStep(-1));
-    if(stepFwd) stepFwd.addEventListener('click', () => frameStep(1));
+    if(stepBack) stepBack.addEventListener('click', () => videoReplayStepFrame(-1));
+    if(stepFwd) stepFwd.addEventListener('click', () => videoReplayStepFrame(1));
+    if(playback) videoReplayFramesBind(playback);
 
     const speedSel = ids('videoReplaySpeed');
     if(speedSel && playback) speedSel.addEventListener('change', () => {
@@ -18840,6 +19047,7 @@ function drawStartMarks(){
     const scrub = ids('videoReplayScrub');
     if(scrub && playback){
       scrub.addEventListener('input', () => {
+        videoReplayFramesCancel();
         videoReplay.scrubbing = true;
         const d = videoReplayDuration();
         if(d) playback.currentTime = (Number(scrub.value)/1000) * d;
@@ -22852,6 +23060,7 @@ function drawStartMarks(){
   }
 
   async function tecladoEjecutar(tecla){
+    if(tecla==='arrowleft'||tecla==='arrowright'){videoReplayStepFrame(tecla==='arrowleft'?-1:1);return;}
     if(tecla==='v' && ((videoReplay.recorder && videoReplay.recorder.state==='recording')
       || (tecladoDobleD.pendiente && tecladoDobleD.pendiente.tecla==='V'))){
       await tecladoDetenerYVolver();return;
@@ -23033,10 +23242,16 @@ function drawStartMarks(){
     document.addEventListener('keydown',event=>{
       if(event.key.toLowerCase()!=='d' || event.ctrlKey || event.altKey || event.metaKey) tecladoDSoltar();
       if(event.defaultPrevented || event.isComposing || event.ctrlKey || event.altKey || event.metaKey) return;
-      const tecla=event.key.toLowerCase();if(!['g','1','2','3','d','r','e','o','v','c','m','t',' ','l','x','w'].includes(tecla)) return;
+      const tecla=event.key.toLowerCase();if(!['g','1','2','3','d','r','e','o','v','c','m','t',' ','l','x','w','arrowleft','arrowright'].includes(tecla)) return;
       if(tecla==='w' && !colorPreviewTrack()) return;
       const el=event.target instanceof Element?event.target:null;
       if(el && (el.isContentEditable || el.closest('textarea,select,[role="textbox"]') || (el.tagName==='INPUT' && !['checkbox','radio','range','button','submit','reset'].includes(el.type)))) return;
+      if(tecla==='arrowleft'||tecla==='arrowright'){
+        // Las flechas siguen ajustando campos, deslizadores y puntos fuera de la revisión.
+        const marcado=ids('ytMarkOverlay');
+        if(!tecladoRevision()||videoReplay.exporting||(el&&el.tagName==='INPUT')
+          ||(marcado&&getComputedStyle(marcado).display!=='none'))return;
+      }
       if(tecla===' ' && (!tecladoRevision() || (el && el.tagName==='INPUT'))) return;
       event.preventDefault();event.stopPropagation();
       if(event.repeat) return;
