@@ -17708,7 +17708,7 @@ function drawStartMarks(){
         };
         audio.addEventListener('ended',clear,{once:true});
         audio.addEventListener('error',clear,{once:true});
-        const playing=audio.play();
+        const playing=ytVozReproducirAviso(audio);
         if(playing && playing.catch) playing.catch(clear);
       }catch{
         notice.audio=null;notice.playing=null;videoReplayDownloadReadyCheck();
@@ -17732,7 +17732,7 @@ function drawStartMarks(){
       audio.volume=Math.min(1,VOZ_CUENTA_VOLUMEN*1.5);
       const clear=()=>{if(videoReplayDoneAudio===audio)videoReplayDoneAudio=null;};
       audio.addEventListener('ended',clear,{once:true});audio.addEventListener('error',clear,{once:true});
-      const playing=audio.play();if(playing&&playing.catch)playing.catch(clear);
+      const playing=ytVozReproducirAviso(audio);if(playing&&playing.catch)playing.catch(clear);
     }catch{videoReplayDoneAudio=null;}
   }
   function videoReplayAnnounceExporting(job){
@@ -17804,7 +17804,7 @@ function drawStartMarks(){
         const clear = () => { if(videoReplayReady.audio === audio) videoReplayReady.audio = null; };
         audio.addEventListener('ended', clear, {once:true});
         audio.addEventListener('error', clear, {once:true});
-        const playing = audio.play();
+        const playing = ytVozReproducirAviso(audio);
         if(playing && playing.catch) playing.catch(clear);
       }catch{}
     }, 0);
@@ -17994,7 +17994,7 @@ function drawStartMarks(){
       const a = new Audio(VOZ_CUENTA[clave]);
       a.volume = VOZ_CUENTA_VOLUMEN;
       videoReplay.vozActual = a;
-      const p = a.play();
+      const p = ytVozReproducirAviso(a);
       if(p && p.catch) p.catch(() => {});
       return a;
     }catch{ return null; }
@@ -20710,6 +20710,48 @@ function drawStartMarks(){
   // recibo con la campanada; perro guardián porque Chrome apaga el
   // reconocedor tras unos segundos de silencio.
   // =======================================================
+  // Los avisos propios cierran solo el reconocimiento de órdenes. El flujo
+  // de cámara y su pista de micrófono siguen disponibles para MediaRecorder.
+  const ytVozAvisosPropios = { activos:new Set(), hasta:0, timer:0 };
+  function ytVozAvisoEnCurso(){
+    return ytVozAvisosPropios.activos.size > 0 || performance.now() < ytVozAvisosPropios.hasta;
+  }
+  function ytVozReproducirAviso(audio){
+    const avisos = ytVozAvisosPropios, token = {};
+    avisos.activos.add(token);
+    clearTimeout(avisos.timer); avisos.timer = 0;
+    // Invalidar la sesión antes de emitir sonido. Sus resultados tardíos ya
+    // no pertenecen a ytVoz.rec y no podrán iniciar otra exportación.
+    ytVozCicloCancelar();
+    ytVozParar(true);
+    ytVozSincronizar();
+    const liberar = () => {
+      if(!avisos.activos.delete(token)) return;
+      for(const tipo of ['ended','error','pause','emptied']) audio.removeEventListener(tipo, liberar);
+      // Dejar extinguir el eco antes de abrir una sesión nueva; no reutilizar
+      // transcripciones de la sesión anterior. Los avisos superpuestos suman.
+      avisos.hasta = performance.now() + 700;
+      clearTimeout(avisos.timer);
+      avisos.timer = setTimeout(() => {
+        avisos.timer = 0;
+        ytVozSincronizar();
+      }, 720);
+    };
+    for(const tipo of ['ended','error','pause','emptied']) audio.addEventListener(tipo, liberar);
+    try{
+      const reproduccion = audio.play();
+      return reproduccion && reproduccion.catch
+        ? reproduccion.catch(error => { liberar(); throw error; }) : reproduccion;
+    }catch(error){ liberar(); throw error; }
+  }
+  function ytVozEsAvisoPropio(frase){
+    const texto = ytVozNormalizar(frase).normalize('NFC');
+    const compactar = s => ytVozNormalizar(s).normalize('NFC').replace(/[^\p{L}\p{N}]/gu, '');
+    const compacto = compactar(texto);
+    const avisos = ["可以下载不带数据的视频了。","可以下载带有数据的视频了。","正在导出。","下载完成。","带有数据的视频已下载完成。"];
+    return avisos.some(aviso => compacto.includes(compactar(aviso))) || /正在\s*(?:导出|下载)|(?:下载|导出).*?(?:完成|完毕|结束)|可以.*?下载.*?(?:视频|数据)/u.test(texto);
+  }
+
   const YT_VOZ_KEY = 'ytVozOrdenV1';
   const ytVoz = { rec:null, iniciando:false, escuchando:false, reintento:0, desde:0, ultimoTic:0, contexto:null, versionContexto:0, fragmento:null, avisoTimer:0, abriendoModulo:false, capturandoMesa:false, volviendo:false, volverPendiente:null, volverTrasCalibrar:false, solicitudModulo:0, retorno:null, cerrando:null, cierreTimer:0, renovarPendiente:false, ultimaActividad:0, ultimoResultado:0, hablando:false, hablaDesde:0, hablaFin:0, pendienteDesde:0, pendienteFrase:'', indiceProvisional:-1, ordenProvisional:'', cambioOrden:0, prefijoProvisional:false, sinAudioDesde:0, ultimoAvisoConexion:0, ultimoDespertar:0, fallos:0, ultimaOrden:'', ultimaVez:0 };
   // Renovación automática sin modificar el diseño del control de voz.
@@ -20740,7 +20782,7 @@ function drawStartMarks(){
       || (ytVoz.fragmento && Date.now() - ytVoz.fragmento.inicio <= YT_VOZ_FRAGMENTOS_MS));
   }
   function ytVozCicloActualizar(){
-    if(!ytVozActiva() || !ytVozSoportada()){ ytVozCicloCancelar(); return; }
+    if(!ytVozActiva() || !ytVozSoportada() || ytVozAvisoEnCurso()){ ytVozCicloCancelar(); return; }
     const ahora = Date.now();
     if(ytVozCiclo.fase === 'pausa'){
       if(ahora >= ytVozCiclo.pausaHasta){
@@ -20935,7 +20977,7 @@ function drawStartMarks(){
     }
     return ytVozHayJugada() ? 'volver' : 'general';
   }
-  function ytVozDebeEscuchar(){ return !!ytVozContexto(); }
+  function ytVozDebeEscuchar(){ return !ytVozAvisoEnCurso() && !!ytVozContexto(); }
   // Interpreta una frase oída según el contexto; devuelve la acción o null.
   function ytVozConflicto(s){
     const t = ytVozRecortarFrase(s), R = ytVozReglas();
@@ -20951,6 +20993,7 @@ function drawStartMarks(){
     return '';
   }
   function ytVozInterpretar(s, ctx){
+    if(ytVozEsAvisoPropio(s)) return null;
     const t = ytVozRecortarFrase(s), R = ytVozReglas();
     if(!ctx) return null;
     // Durante una grabación, detener tiene prioridad sobre palabras anteriores.
@@ -21013,6 +21056,10 @@ function drawStartMarks(){
     if(previo && (previo.ctx !== ctx || previo.indice !== indice - 1 || ahora - previo.inicio > YT_VOZ_FRAGMENTOS_MS)) previo = null;
     const frases = Array.from(res, alt => String(alt.transcript || '').trim()).filter(Boolean);
     if(!frases.length){ ytVozLimpiarFragmento(); return { frase:'', motivo:'' }; }
+    if(frases.some(ytVozEsAvisoPropio)){
+      ytVozLimpiarFragmento();
+      return { frase:frases[0], motivo:"不执行操作：这是应用提示，不是语音指令。" };
+    }
     // Una repetición clara corrige un «graba» aislado mal reconocido.
     // No descartar negaciones, tiempos ni fragmentos de otras órdenes.
     if(previo && ytVozReglas().grabarCorto.test(ytVozNormalizar(previo.texto).trim()) && frases.every(t => ytVozReglas().grabarCorto.test(ytVozNormalizar(t)))) previo = null;
@@ -21324,7 +21371,7 @@ function drawStartMarks(){
     ytVozAvisar(frase, mensaje, 'good');
   }
   async function ytVozEjecutar(orden, frase, teclado=false){
-    if(!teclado && !ytVozActiva()) return;
+    if(!teclado && (!ytVozActiva() || ytVozAvisoEnCurso() || ytVozEsAvisoPropio(frase))) return;
     if(orden.accion === 'volver'){ ytVozPedirVolver(frase, teclado); return; }
     const destinos = {
       capturarMesa:'captureTableBtn', grabarJugada:'videoReplayRecordBtn',
@@ -21407,12 +21454,12 @@ function drawStartMarks(){
     const control = ids('ytVozControl');
     if(!ytVozSoportada()){ b.style.display = 'none'; if(control) control.style.display = 'none'; return; }
     if(control) control.style.display = 'flex';
-    const activa = ytVozActiva() && ytVozCiclo.fase !== 'pausa', ctx = ytVoz.contexto;
+    const activa = ytVozActiva(), ctx = ytVoz.contexto, avisoPropio = activa && ytVozAvisoEnCurso();
     b.setAttribute('aria-pressed', String(activa));
     b.setAttribute('aria-label', activa ? "关闭语音指令" : "开启语音指令");
-    on = !!on && ytVoz.escuchando;
-    const pendiente = ytVoz.iniciando ? '🎙 正在启用语音…' : (ctx ? '🎙 正在重新连接语音…' : '🎙 语音：等待中');
-    b.textContent = activa ? "🎙 语音已开启" : "🔇 语音已关闭";
+    on = !!on && ytVoz.escuchando && !avisoPropio;
+    const pendiente = avisoPropio ? "🎙 播放提示时暂停接收语音指令" : ytVoz.iniciando ? '🎙 正在启用语音…' : (ctx ? '🎙 正在重新连接语音…' : '🎙 语音：等待中');
+    b.textContent = avisoPropio ? "🎙 语音：提示期间暂停" : activa ? "🎙 语音已开启" : "🔇 语音已关闭";
     if(!activa){ b.style.background = '#1a2230'; b.style.borderColor = '#3a4a63'; b.style.color = '#c9d3e6'; }
     else if(on){ b.style.background = '#0a9703'; b.style.borderColor = '#62d7ff'; b.style.color = '#000000'; }
     else { b.style.background = '#2a1d4d'; b.style.borderColor = '#c9a4ff'; b.style.color = '#e6d8ff'; }
@@ -21517,7 +21564,7 @@ function drawStartMarks(){
       const confirmar = () => {
         if(ytVoz.rec !== rec || ytVoz.cerrando === rec || !servicio || !audio || ytVoz.escuchando) return;
         const ctx = ytVozContexto();
-        if(!ctx){ ytVozParar(false); return; }
+        if(!ctx || ytVozAvisoEnCurso()){ ytVozParar(!!ctx); return; }
         confirmado = true; ytVoz.iniciando = false; ytVoz.escuchando = true; ytVoz.desde = Date.now();
         ytVoz.ultimaActividad = Date.now(); ytVoz.sinAudioDesde = 0;
         ytVozCicloConfirmar();
@@ -21553,9 +21600,10 @@ function drawStartMarks(){
         ytVozLimpiarFragmento(); // Un sonido sin texto no demuestra una orden fallida.
       };
       rec.onresult = ev => {
-        if(ytVoz.rec !== rec || !confirmado || !ytVozActiva()){
+        if(ytVoz.rec !== rec || !confirmado || !ytVozActiva() || ytVozAvisoEnCurso()){
           if(ytVozActiva()){
-            const motivo = ytVoz.rec !== rec ? "收到来自已结束会话的文本，不予处理。"
+            const motivo = ytVozAvisoEnCurso() ? "提示播放期间收到的识别文本不予处理。"
+              : ytVoz.rec !== rec ? "收到来自已结束会话的文本，不予处理。"
               : "在确认开始监听之前收到文本，不予处理。";
             for(let i = ev.resultIndex; i < ev.results.length; i++) registrarTexto(ev.results[i], i, motivo);
           }
@@ -21569,7 +21617,7 @@ function drawStartMarks(){
         let nuevoFinal = ultimoFinal;
         for(let i = ev.resultIndex; i < ev.results.length; i++){
           // Una cuenta recién iniciada invalida todos los resultados antiguos.
-          if(ytVoz.rec !== rec || !ytVozActiva()) break;
+          if(ytVoz.rec !== rec || !ytVozActiva() || ytVozAvisoEnCurso()) break;
           if(i <= ultimoFinal){
             registrarTexto(ev.results[i], i, "此最终结果已处理，不再重复判断。");
             continue;
@@ -21784,6 +21832,11 @@ function drawStartMarks(){
     ytVozContinuarVolver();
     const ahora = Date.now();
     const ctx = ytVozContexto(); ytVozFijarContexto(ctx);
+    if(ytVozActiva() && ytVozAvisoEnCurso()){
+      if(ytVoz.rec || ytVoz.cerrando || ytVoz.iniciando || ytVoz.reintento) ytVozParar(true);
+      ytVozChip(false); ytVozEstado("正在播放提示，语音指令暂时暂停。");
+      return;
+    }
     if(!ctx){
       if(ytVoz.rec || ytVoz.cerrando || ytVoz.iniciando || ytVoz.reintento) ytVozParar(false);
       else ytVozChip(false);
@@ -21935,7 +21988,7 @@ function drawStartMarks(){
         const clear=()=>{if(notice.audio===audio) notice.audio=null;};
         audio.addEventListener('ended',clear,{once:true});
         audio.addEventListener('error',clear,{once:true});
-        const playing=audio.play();
+        const playing=ytVozReproducirAviso(audio);
         if(playing&&playing.catch) playing.catch(clear);
       }catch{notice.audio=null;}
     },0);
@@ -23356,7 +23409,7 @@ function drawStartMarks(){
         vozCheck.addEventListener('change', () => ytVozCambiar(vozCheck.checked));
       }
       const vozBtn = ids('ytVozBtn');
-      if(vozBtn) vozBtn.addEventListener('click', () => ytVozCambiar(ytVozCiclo.fase === 'pausa' || !ytVozActiva()));
+      if(vozBtn) vozBtn.addEventListener('click', () => ytVozCambiar(!ytVozActiva()));
       ytVozCicloEnlazar();
       ytVozChip(false);
       // Vigilante: el oído sigue al estado de la app aunque nadie lo avise.
