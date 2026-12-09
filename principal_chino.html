@@ -22590,23 +22590,114 @@ function drawStartMarks(){
     if(!visit || ytGuia.puestas[key] || performance.now()-visit.seen>=YTG_NEAR_HOLD_MS) return null;
     return objetivos.find(o=>o.key===key)||null;
   }
+  function ytgEncuadreLupaBase(o,cw,ch){
+    // Dimensiones del recuadro compacto aprobado, independientes del
+    // aumento adicional aplicado después a su contenido.
+    const anchoAnterior=Math.round(Math.min(cw/3,ch*.68));
+    const escala=anchoAnterior/(2*Math.max(20,o.r*3));
+    const compacto=Math.round(anchoAnterior*2/3);
+    const tracked=ytgMotion.points[o.key];
+    const detected=ytGuia.centroides[o.key] || (tracked&&performance.now()-tracked.seen<YTG_NEAR_HOLD_MS?tracked:null);
+    const ball=detected&&Number.isFinite(detected.x)&&Number.isFinite(detected.y)&&Math.hypot(detected.x-o.x,detected.y-o.y)<=o.r*2.8?detected:o;
+    const letra=Math.max(18,Math.round(compacto/9));
+    // Incluir el borde exterior de los anillos y el contorno de la bola.
+    const pad=Math.max(o.r*1.2,o.r+14/escala);
+    const left=Math.min(o.x,ball.x)-pad,right=Math.max(o.x,ball.x)+pad;
+    const top=Math.min(o.y,ball.y)-pad,bottom=Math.max(o.y,ball.y)+pad;
+    // Si aún hay mucha separación, reservar solo el espacio imprescindible
+    // en ese eje. Nunca alejar el zoom para hacer que las dos figuras quepan.
+    let bw=Math.max(compacto,Math.ceil((right-left)*escala));
+    let bh=Math.max(compacto,Math.ceil((bottom-top)*escala));
+    let rw=bw/escala,rh=bh/escala;
+    // Preferir la bola en el centro; desplazar el recorte únicamente para
+    // conservar el destino completo y espacio libre para la letra arriba.
+    let rx0=Math.max(right-rw,Math.min(left,ball.x-rw/2));
+    let ry0=Math.max(bottom-rh,Math.min(top,ball.y-rh/2));
+    // La letra ocupa solo su esquina: desplazar la imagen únicamente si
+    // una de las figuras invade ese espacio, sin reservar una franja vacía.
+    const labelRight=letra+14,labelBottom=letra+12,R=pad*escala;
+    let dx=0,dy=0;
+    for(const p of [o,ball]){
+      const x=(p.x-rx0)*escala,y=(p.y-ry0)*escala;
+      if(Math.hypot(x-Math.max(6,Math.min(labelRight,x)),y-Math.max(3,Math.min(labelBottom,y)))<R){
+        dx=Math.max(dx,labelRight+R-x);dy=Math.max(dy,labelBottom+R-y);
+      }
+    }
+    if(dx>0||dy>0){
+      const extraX=Math.max(0,Math.ceil((right-rx0)*escala+dx)-bw);
+      const extraY=Math.max(0,Math.ceil((bottom-ry0)*escala+dy)-bh);
+      if(extraX<extraY || (extraX===extraY && dx<=dy)){rx0-=dx/escala;bw+=extraX;}
+      else{ry0-=dy/escala;bh+=extraY;}
+      rw=bw/escala;rh=bh/escala;
+    }
+    return {bw,bh,compacto,escala,rx0,ry0,rw,rh,letra,ball};
+  }
+
+  function ytgEncuadreLupa(o,cw,ch){
+    // Recuadro un 20 % mayor que el compacto anterior. Se conserva el
+    // zoom aumentado ya aprobado: las bolas no se hacen más pequeñas.
+    const base=ytgEncuadreLupaBase(o,cw,ch);
+    const escala=base.escala*1.20,{ball,letra}=base;
+    const bw=base.bw*1.20,bh=base.bh*1.20;
+    const rw=bw/escala,rh=bh/escala;
+    const rb=o.r*1.2,rt=o.r+14/escala;
+    const limitar=(v,min,max)=>Math.max(min,Math.min(max,v));
+    const eje=(p,t,lado)=>{
+      const inicio=Math.min(p-rb,t-rt),fin=Math.max(p+rb,t+rt);
+      const caben=fin-inicio<=lado;
+      const min=caben?fin-lado:p+rb-lado,max=caben?inicio:p-rb;
+      // Centrar en la bola. Cuando no caben ambas figuras completas,
+      // acercar el destino al campo visible, conservando la bola entera.
+      const ideal=(caben?p:(p+t)/2)-lado/2;
+      return {pos:limitar(ideal,min,max),min,max};
+    };
+    const ex=eje(ball.x,o.x,rw),ey=eje(ball.y,o.y,rh);
+    let rx0=ex.pos,ry0=ey.pos;
+    // Aprovechar el margen disponible para dejar libre la letra de la
+    // esquina. Estos desplazamientos respetan los límites de cada eje.
+    const labelRight=letra+14,labelBottom=letra+12;
+    const puntos=[{p:ball,r:rb*escala},{p:o,r:rt*escala}];
+    const invasion=(x,y)=>puntos.reduce((s,{p,r})=>{
+      const px=(p.x-x)*escala,py=(p.y-y)*escala;
+      const d=Math.hypot(px-limitar(px,6,labelRight),py-limitar(py,3,labelBottom));
+      return s+Math.max(0,r-d);
+    },0);
+    let mejor={x:rx0,y:ry0,error:invasion(rx0,ry0),mov:0};
+    if(mejor.error>0){
+      for(const fx of [0,.5,1])for(const fy of [0,.5,1]){
+        const x=rx0+(ex.min-rx0)*fx,y=ry0+(ey.min-ry0)*fy;
+        const error=invasion(x,y),mov=Math.hypot(x-rx0,y-ry0);
+        if(error<mejor.error-1e-6 || (Math.abs(error-mejor.error)<1e-6&&mov<mejor.mov)) mejor={x,y,error,mov};
+      }
+      rx0=mejor.x;ry0=mejor.y;
+    }
+    return {...base,bw,bh,escala,rx0,ry0,rw,rh};
+  }
+
   function ytgLoupeLayout(objetivos,cw,ch){
     const o=ytgElegirLupa(objetivos);if(!o){ytgMotion.layout=null;return null;}
     const now=performance.now(),margin=Math.max(8,cw/90);
-    // Un único tamaño: reubicar la lupa nunca reduce la ampliación.
-    const bw=Math.round(Math.min(cw/3,ch*.68));
+    const encuadre=ytgEncuadreLupa(o,cw,ch);
+    const {bw,bh,compacto}=encuadre;
     const circles=objetivos.map(p=>({key:p.key,x:p.x,y:p.y,r:p.r*2}));
     for(const target of objetivos){
       const p=ytgMotion.points[target.key];
       if(p&&now-p.seen<YTG_NEAR_HOLD_MS) circles.push({key:target.key,x:p.x,y:p.y,r:target.r*1.8});
     }
     const measure=(ytgMotion.canvas||(ytgMotion.canvas=document.createElement('canvas'))).getContext('2d');
-    let font=Math.max(22,Math.round(bw/7));
+    let font=Math.max(22,Math.round(compacto/7));
     measure.font='900 '+font+'px system-ui';
     const title={white:"白球",yellow:"黄球",red:"红球"}[o.key];
     font=Math.min(font,Math.floor(font*(cw-2*margin-20)/Math.max(1,measure.measureText(title).width)));
     measure.font='900 '+font+'px system-ui';
     const textWidth=measure.measureText(title).width,pad=Math.max(6,font/10+2);
+    const makeBox=(x,y,position)=>{
+      const ax=Math.max(textWidth/2+pad,Math.min(cw-textWidth/2-pad,x+bw/2));
+      const ay=position==='below'?y+bh+font+8:position==='above'?y-14:y+bh-pad-font*.3;
+      const top=Math.min(y-5,ay-font-pad),bottom=Math.max(y+bh+5,ay+font*.3+pad);
+      const left=Math.min(x-5,ax-textWidth/2-pad),right=Math.max(x+bw+5,ax+textWidth/2+pad);
+      return {key:o.key,cw,ch,o,x,y,bw,bh,encuadre,font,ax,ay,position,reserved:{x:left,y:top,w:right-left,h:bottom-top}};
+    };
     const score=b=>{
       const r=b.reserved;
       if(r.x<0||r.y<0||r.x+r.w>cw||r.y+r.h>ch) return null;
@@ -22618,53 +22709,45 @@ function drawStartMarks(){
       return {critical,other};
     };
     const prev=ytgMotion.layout;
-    const previous=prev&&prev.key===o.key&&prev.cw===cw&&prev.ch===ch&&prev.bw===bw?score(prev):null;
-    if(previous&&!previous.critical&&!previous.other) return {...prev,o};
+    // Conservar la posición del panel aunque cambie un poco el margen
+    // necesario: el acercamiento lento no debe hacerlo saltar de sitio.
+    const candidate=prev&&prev.key===o.key&&prev.cw===cw&&prev.ch===ch?makeBox(prev.x,prev.y,prev.position):null;
+    const previous=candidate&&score(candidate);
+    if(previous&&!previous.critical&&!previous.other) {ytgMotion.layout=candidate;return candidate;}
     const choices=[];
     // Más posiciones que las nueve antiguas; el rótulo puede ir dentro si
     // no cabe fuera. Si la mesa está ocupada, priman la bola en ajuste y
     // su destino sobre los otros círculos, sin encoger ni apagar la lupa.
     for(let ix=0;ix<=8;ix++)for(let iy=0;iy<=6;iy++){
-      const x=margin+(cw-bw-2*margin)*ix/8,y=margin+(ch-bw-2*margin)*iy/6;
-      const ax=Math.max(textWidth/2+pad,Math.min(cw-textWidth/2-pad,x+bw/2));
+      const x=margin+(cw-bw-2*margin)*ix/8,y=margin+(ch-bh-2*margin)*iy/6;
       for(const position of ['below','above','inside']){
-        const ay=position==='below'?y+bw+font+8:position==='above'?y-14:y+bw-pad-font*.3;
-        const top=Math.min(y-5,ay-font-pad),bottom=Math.max(y+bw+5,ay+font*.3+pad);
-        const left=Math.min(x-5,ax-textWidth/2-pad),right=Math.max(x+bw+5,ax+textWidth/2+pad);
-        const box={key:o.key,cw,ch,o,x,y,bw,bh:bw,font,ax,ay,reserved:{x:left,y:top,w:right-left,h:bottom-top}};
+        const box=makeBox(x,y,position);
         const overlap=score(box);if(overlap) choices.push({box,...overlap,inside:position==='inside'?1:0});
       }
     }
     choices.sort((a,b)=>a.critical-b.critical||a.other-b.other||a.inside-b.inside||
-      Math.hypot(b.box.x+bw/2-o.x,b.box.y+bw/2-o.y)-Math.hypot(a.box.x+bw/2-o.x,a.box.y+bw/2-o.y));
+      Math.hypot(b.box.x+bw/2-o.x,b.box.y+bh/2-o.y)-Math.hypot(a.box.x+bw/2-o.x,a.box.y+bh/2-o.y));
     const best=choices[0];
     if(!best){ytgMotion.layout=null;return null;}
     // Evitar saltos por variaciones pequeñas del centro detectado.
-    if(previous&&previous.critical<=best.critical&&previous.other<=best.other) return {...prev,o};
+    if(previous&&previous.critical<=best.critical&&previous.other<=best.other) {ytgMotion.layout=candidate;return candidate;}
     ytgMotion.layout=best.box;return best.box;
   }
   function ytgPintarLupa(g, v, cw, ch, objetivos){
     const layout=ytgLoupeLayout(objetivos,cw,ch);if(!layout)return;
     const {o,bw,bh}=layout,box=layout;
-    const zr = Math.max(20, o.r * 3);
-    let rx0=o.x-zr,ry0=o.y-zr;
-    const tracked=ytgMotion.points[o.key];
-    const ball=ytGuia.centroides[o.key] || (tracked&&performance.now()-tracked.seen<YTG_NEAR_HOLD_MS?tracked:null);
-    if(ball&&Math.hypot(ball.x-o.x,ball.y-o.y)<=o.r*2.8){
-      // Desplazar el encuadre, sin alejarlo, para que quepan la bola y el
-      // círculo completos al entrar por el borde de la zona de ayuda.
-      const pad=o.r*1.2;
-      rx0=Math.max(Math.max(o.x,ball.x)+pad-2*zr,Math.min(Math.min(o.x,ball.x)-pad,rx0));
-      ry0=Math.max(Math.max(o.y,ball.y)+pad-2*zr,Math.min(Math.min(o.y,ball.y)-pad,ry0));
-    }
-    const escala = bw / (2 * zr);
+    const {escala,rx0,ry0,rw,rh,letra}=layout.encuadre;
     // Ampliar el mismo cuadro corregido: el centroide y el destino ya
     // están expresados en estas coordenadas, sin volver a girar la imagen.
     g.save();
     g.beginPath(); g.rect(box.x, box.y, bw, bh); g.clip();
-    g.fillStyle = '#000'; g.fillRect(box.x, box.y, bw, bh);
-    g.drawImage(v, rx0, ry0, 2 * zr, 2 * zr, box.x, box.y, bw, bh);
-    g.restore();
+    g.fillStyle = '#131b22'; g.fillRect(box.x, box.y, bw, bh);
+    // Ampliación directa de la misma imagen que se ve en la mesa:
+    // sin oscurecer el paño, sin separar las bolas del fondo y sin
+    // reconstruir sus contornos. Un único escalado conserva el detalle.
+    g.drawImage(v,rx0,ry0,rw,rh,box.x,box.y,bw,bh);
+    // El recorte también contiene los anillos y la flecha: con más zoom
+    // una referencia parcialmente visible nunca invade la mesa principal.
     const EN = p => ({ x: box.x + (p.x - rx0) * escala, y: box.y + (p.y - ry0) * escala });
     const c = EN(o), rL = o.r * escala, tolL = o.r * YTG_TOL_RADIO * escala;
     // Anillo objetivo de la lupa: corona gruesa (el triple del trazo
@@ -22704,16 +22787,17 @@ function drawStartMarks(){
         g.stroke();
       }
     }
+    g.restore();
     g.lineWidth = 4;
     g.strokeStyle = YT_COLORES_BOLA[o.key];
     g.strokeRect(box.x, box.y, bw, bh);
     const letras = { white:"白", yellow:"黄", red:"红" };
-    g.font = '900 ' + Math.max(18, Math.round(bw / 9)) + 'px system-ui';
+    g.font = '900 ' + letra + 'px system-ui';
     g.textAlign = 'left';
     g.lineWidth = 4; g.strokeStyle = 'rgba(0,0,0,.85)';
-    g.strokeText(letras[o.key], box.x + 10, box.y + Math.max(22, bw / 8));
+    g.strokeText(letras[o.key], box.x + 10, box.y + letra + 8);
     g.fillStyle = YT_COLORES_BOLA[o.key];
-    g.fillText(letras[o.key], box.x + 10, box.y + Math.max(22, bw / 8));
+    g.fillText(letras[o.key], box.x + 10, box.y + letra + 8);
     // Letrero anunciador: el nombre completo de la bola, pintado de su
     // color con borde oscuro grueso, pegado al recuadro (debajo si la
     // lupa quedó arriba del lienzo, encima si quedó abajo), con tamaño
