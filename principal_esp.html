@@ -22449,7 +22449,7 @@ function drawStartMarks(){
           g.setLineDash([]);
         }
         ytgPintarLetras(g, vista.canvas, cw, ch, objetivos, letras, H);
-        ytgPintarLupa(g, displayed, cw, ch, objetivos);
+        ytgPintarLupa(g, displayed, cw, ch, objetivos, vista.canvas);
         ytgPintarFestejos(g, cw, ch, objetivos);
         if(objetivos.length===3) ytgAnnouncePlaceReady(ytGuia.apertura);
       }
@@ -22630,7 +22630,57 @@ function drawStartMarks(){
     if(previous&&previous.critical<=best.critical&&previous.other<=best.other) return {...prev,o};
     ytgMotion.layout=best.box;return best.box;
   }
-  function ytgPintarLupa(g, v, cw, ch, objetivos){
+  // Pizarra solo en la imagen ampliada de colocación. La máscara se lee
+  // del cuadro limpio, antes del ajuste de color del usuario; así un cambio
+  // de temperatura o saturación no confunde el paño con las bolas.
+  const ytgFondoLupa = { imagen:null, mascara:null };
+  function ytgImagenLupaPizarra(imagen, limpia, x, y, lado){
+    const cv = ytgFondoLupa.imagen || (ytgFondoLupa.imagen = document.createElement('canvas'));
+    const mask = ytgFondoLupa.mascara || (ytgFondoLupa.mascara = document.createElement('canvas'));
+    // Trabajar al tamaño del recorte original, nunca reducir la ampliación
+    // ni procesar de nuevo el cuadro completo de la cámara.
+    const n = Math.max(1, Math.ceil(lado));
+    if(cv.width !== n || cv.height !== n){cv.width=n;cv.height=n;mask.width=n;mask.height=n;}
+    const ctx = cv.getContext('2d', {willReadFrequently:true});
+    const mc = mask.getContext('2d', {willReadFrequently:true});
+    ctx.clearRect(0,0,n,n);mc.clearRect(0,0,n,n);
+    ctx.drawImage(imagen,x,y,lado,lado,0,0,n,n);
+    mc.drawImage(limpia,x,y,lado,lado,0,0,n,n);
+    const frame = ctx.getImageData(0,0,n,n), out = frame.data;
+    const raw = mc.getImageData(0,0,n,n).data;
+    const hist = new Uint32Array(64);
+    let muestras=0, pico=0;
+    // Estimar el azul/verde del paño local, incluyendo sus sombras.
+    // Los tonos cálidos de bolas, madera y manos no son candidatos.
+    for(let i=0;i<raw.length;i+=4){
+      const frio=Math.max(raw[i+1],raw[i+2]);
+      const q=(frio-raw[i])/Math.max(32,frio);
+      if(raw[i+3] && frio>30 && q>.12){
+        const bin=Math.min(63,Math.floor(q*64));
+        if(++hist[bin]>hist[pico]) pico=bin;
+        muestras++;
+      }
+    }
+    let suma=0,peso=0;
+    for(let j=Math.max(0,pico-2);j<=Math.min(63,pico+2);j++){suma+=(j+.5)*hist[j]/64;peso+=hist[j];}
+    const pano=peso?suma/peso:1;
+    const desde=Math.max(.10,pano*.30), hasta=Math.max(desde+.08,pano*.68);
+    for(let i=0;i<out.length;i+=4){
+      if(!out[i+3]){out[i]=19;out[i+1]=27;out[i+2]=34;out[i+3]=255;continue;}
+      if(muestras<n*n*.03) continue;
+      const r=raw[i],g=raw[i+1],b=raw[i+2],frio=Math.max(g,b);
+      // Proteger los blancos, incluso con reflejos azulados de la tela.
+      if(Math.min(r,g,b)>=145 && Math.max(r,g,b)-Math.min(r,g,b)<=90) continue;
+      const q=(frio-r)/Math.max(32,frio);
+      let t=Math.max(0,Math.min(1,(q-desde)/(hasta-desde)));
+      t=t*t*(3-2*t); // transición suave en el contorno real de la bola
+      out[i]+= (19-out[i])*t;out[i+1]+=(27-out[i+1])*t;out[i+2]+=(34-out[i+2])*t;
+    }
+    ctx.putImageData(frame,0,0);
+    return cv;
+  }
+
+  function ytgPintarLupa(g, v, cw, ch, objetivos, limpia=v){
     const layout=ytgLoupeLayout(objetivos,cw,ch);if(!layout)return;
     const {o,bw,bh}=layout,box=layout;
     const zr = Math.max(20, o.r * 3);
@@ -22649,8 +22699,16 @@ function drawStartMarks(){
     // están expresados en estas coordenadas, sin volver a girar la imagen.
     g.save();
     g.beginPath(); g.rect(box.x, box.y, bw, bh); g.clip();
-    g.fillStyle = '#000'; g.fillRect(box.x, box.y, bw, bh);
-    g.drawImage(v, rx0, ry0, 2 * zr, 2 * zr, box.x, box.y, bw, bh);
+    g.fillStyle = '#131b22'; g.fillRect(box.x, box.y, bw, bh);
+    // Cambiar únicamente los píxeles del paño dentro de la lupa. Todos
+    // los anillos, puntos y flechas se dibujan después, sin modificación.
+    try{
+      const pizarra=ytgImagenLupaPizarra(v,limpia,rx0,ry0,2*zr);
+      g.drawImage(pizarra,0,0,pizarra.width,pizarra.height,box.x,box.y,bw,bh);
+    }catch{
+      // Un fallo de lectura nunca debe impedir ver ni colocar la bola.
+      g.drawImage(v,rx0,ry0,2*zr,2*zr,box.x,box.y,bw,bh);
+    }
     g.restore();
     const EN = p => ({ x: box.x + (p.x - rx0) * escala, y: box.y + (p.y - ry0) * escala });
     const c = EN(o), rL = o.r * escala, tolL = o.r * YTG_TOL_RADIO * escala;
