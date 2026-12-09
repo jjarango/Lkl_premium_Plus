@@ -22449,7 +22449,7 @@ function drawStartMarks(){
           g.setLineDash([]);
         }
         ytgPintarLetras(g, vista.canvas, cw, ch, objetivos, letras, H);
-        ytgPintarLupa(g, displayed, cw, ch, objetivos, vista.canvas);
+        ytgPintarLupa(g, displayed, cw, ch, objetivos);
         ytgPintarFestejos(g, cw, ch, objetivos);
         if(objetivos.length===3) ytgAnnouncePlaceReady(ytGuia.apertura);
       }
@@ -22720,172 +22720,19 @@ function drawStartMarks(){
     if(previous&&previous.critical<=best.critical&&previous.other<=best.other) {ytgMotion.layout=candidate;return candidate;}
     ytgMotion.layout=best.box;return best.box;
   }
-  // Paño real, moderadamente oscurecido solo dentro de la lupa. Conservar
-  // sus matices y textura, los píxeles nativos y la silueta de las bolas.
-  const ytgFondoLupa = { imagen:null, mascara:null };
-  function ytgProtegerBordes(pano,raw,w,h,bolas,left,top){
-    const seen=new Uint8Array(w*h),queue=new Int32Array(w*h);
-    const hullMask=new Uint8Array(w*h),interior=new Uint8Array(w*h);
-    for(const bola of bolas){
-      const cx=bola.x-left,cy=bola.y-top,r=bola.r;
-      if(!Number.isFinite(cx+cy+r)||r<=0||cx+r<0||cy+r<0||cx-r>=w||cy-r>=h) continue;
-      const bound=r*1.55,x0=Math.max(0,Math.floor(cx-bound)),x1=Math.min(w-1,Math.ceil(cx+bound));
-      const y0=Math.max(0,Math.floor(cy-bound)),y1=Math.min(h-1,Math.ceil(cy+bound));
-      let seed=-1,nearest=Infinity;
-      for(let y=y0;y<=y1;y++)for(let x=x0;x<=x1;x++){
-        const p=y*w+x,d=(x+.5-cx)**2+(y+.5-cy)**2;
-        if(d<(r*.6)**2&&d<nearest&&raw[p*4+3]&&pano[p]<.6){seed=p;nearest=d;}
-      }
-      if(seed<0) continue;
-      seen.fill(0);let head=0,tail=1;queue[0]=seed;seen[seed]=1;
-      while(head<tail){
-        const p=queue[head++],x=p%w,y=Math.floor(p/w);
-        for(let dy=-1;dy<=1;dy++)for(let dx=-1;dx<=1;dx++){
-          const xx=x+dx,yy=y+dy;
-          if(xx<x0||xx>x1||yy<y0||yy>y1||(xx+.5-cx)**2+(yy+.5-cy)**2>bound*bound)continue;
-          const q=yy*w+xx;
-          if(!seen[q]&&raw[q*4+3]&&pano[q]<.88){seen[q]=1;queue[tail++]=q;}
-        }
-      }
-      // Una zona demasiado pequeña o grande no da una silueta fiable.
-      // No convertir manos, bandas ni manchas de tela en una bola ficticia.
-      const area=Math.PI*r*r;if(tail<area*.25||tail>area*1.9)continue;
-      const edge=[];
-      for(let j=0;j<tail;j++){
-        const p=queue[j],x=p%w,y=Math.floor(p/w);
-        if(!x||x===w-1||!y||y===h-1||!seen[p-1]||!seen[p+1]||!seen[p-w]||!seen[p+w])edge.push({x:x+.5,y:y+.5});
-      }
-      edge.sort((a,b)=>a.x-b.x||a.y-b.y);
-      const cross=(a,b,c)=>(b.x-a.x)*(c.y-a.y)-(b.y-a.y)*(c.x-a.x);
-      const lower=[],upper=[];
-      for(const p of edge){while(lower.length>1&&cross(lower[lower.length-2],lower[lower.length-1],p)<=0)lower.pop();lower.push(p);}
-      for(let j=edge.length-1;j>=0;j--){const p=edge[j];while(upper.length>1&&cross(upper[upper.length-2],upper[upper.length-1],p)<=0)upper.pop();upper.push(p);}
-      const hull=lower.slice(0,-1).concat(upper.slice(0,-1));if(hull.length<3)continue;
-      const minX=Math.min(...hull.map(p=>p.x)),maxX=Math.max(...hull.map(p=>p.x));
-      const minY=Math.min(...hull.map(p=>p.y)),maxY=Math.max(...hull.map(p=>p.y));
-      const ecx=(minX+maxX)/2,ecy=(minY+maxY)/2,erx=(maxX-minX)/2,ery=(maxY-minY)/2;
-      // Esta envolvente solo protege la fotografía original: rellena los
-      // huecos de la máscara causados por reflejos azules y puntos de la bola.
-      // No dibuja una esfera ni modifica la medición del juez de colocación.
-      hullMask.fill(0);interior.fill(0);
-      for(let y=y0;y<=y1;y++){
-        const yy=y+.5,cuts=[];
-        for(let j=0;j<hull.length;j++){
-          const a=hull[j],b=hull[(j+1)%hull.length];
-          if((a.y>yy)!==(b.y>yy))cuts.push(a.x+(yy-a.y)*(b.x-a.x)/(b.y-a.y));
-        }
-        if(cuts.length<2)continue;
-        const lo=Math.max(x0,Math.ceil(Math.min(...cuts)-.5)),hi=Math.min(x1,Math.floor(Math.max(...cuts)-.5));
-        for(let x=lo;x<=hi;x++)hullMask[y*w+x]=1;
-      }
-      const xa=Math.max(0,x0-2),xb=Math.min(w-1,x1+2),ya=Math.max(0,y0-2),yb=Math.min(h-1,y1+2);
-      // Proteger el interior de la envolvente; en el borde exterior sigue
-      // mandando la imagen, para no engordar la bola ni crear un halo.
-      for(let y=ya;y<=yb;y++)for(let x=xa;x<=xb;x++){
-        let inside=1;
-        for(let dy=-1;dy<=1&&inside;dy++)for(let dx=-1;dx<=1;dx++){
-          const xx=x+dx,yy=y+dy;
-          if(xx<0||xx>=w||yy<0||yy>=h||!hullMask[yy*w+xx]){inside=0;break;}
-        }
-        interior[y*w+x]=inside;
-      }
-      // Transición suave de un píxel nativo sobre la máscara, no sobre la
-      // fotografía: los píxeles originales de la bola no se desenfocan.
-      for(let y=ya;y<=yb;y++)for(let x=xa;x<=xb;x++){
-        let sum=0;
-        for(let dy=-1;dy<=1;dy++)for(let dx=-1;dx<=1;dx++){
-          const xx=x+dx,yy=y+dy;if(xx>=0&&xx<w&&yy>=0&&yy<h)sum+=interior[yy*w+xx];
-        }
-        let protege=sum/9;
-        if(bola.key==='white'&&erx>2&&ery>2){
-          // Los puntos oscuros y el azul reflejado pueden llegar al borde
-          // de la blanca. Una protección suave, ajustada a sus dimensiones
-          // observadas, evita que esas zonas se interpreten como tela.
-          // Solo se conservan píxeles de la cámara; no se pinta una bola.
-          const margen=Math.min(1.5,r*.08);
-          const d=Math.hypot((x+.5-ecx)/(erx+margen),(y+.5-ecy)/(ery+margen));
-          let t=Math.max(0,Math.min(1,(1.10-d)/.20));t=t*t*(3-2*t);
-          protege=Math.max(protege,t);
-        }
-        pano[y*w+x]*=1-protege;
-      }
-    }
-  }
-  function ytgImagenLupaPano(imagen,limpia,x,y,lado,bolas=[]){
-    const cv=ytgFondoLupa.imagen||(ytgFondoLupa.imagen=document.createElement('canvas'));
-    const mask=ytgFondoLupa.mascara||(ytgFondoLupa.mascara=document.createElement('canvas'));
-    const left=Math.floor(x),top=Math.floor(y),w=Math.max(1,Math.ceil(x+lado)-left),h=Math.max(1,Math.ceil(y+lado)-top);
-    if(cv.width!==w||cv.height!==h){cv.width=w;cv.height=h;mask.width=w;mask.height=h;}
-    const ctx=cv.getContext('2d',{willReadFrequently:true}),mc=mask.getContext('2d',{willReadFrequently:true});
-    ctx.clearRect(0,0,w,h);mc.clearRect(0,0,w,h);
-    // Copia 1:1 en coordenadas enteras, sin interpolar aún el contorno.
-    ctx.drawImage(imagen,left,top,w,h,0,0,w,h);mc.drawImage(limpia,left,top,w,h,0,0,w,h);
-    const frame=ctx.getImageData(0,0,w,h),out=frame.data,raw=mc.getImageData(0,0,w,h).data;
-    const hist=new Uint32Array(64),pano=new Float32Array(w*h);let muestras=0,pico=0;
-    for(let i=0;i<raw.length;i+=4){
-      const frio=Math.max(raw[i+1],raw[i+2]),q=(frio-raw[i])/Math.max(32,frio);
-      if(raw[i+3]&&frio>30&&q>.12){const bin=Math.min(63,Math.floor(q*64));if(++hist[bin]>hist[pico])pico=bin;muestras++;}
-    }
-    let suma=0,peso=0;
-    for(let j=Math.max(0,pico-2);j<=Math.min(63,pico+2);j++){suma+=(j+.5)*hist[j]/64;peso+=hist[j];}
-    const color=peso?suma/peso:1,desde=Math.max(.10,color*.30),hasta=Math.max(desde+.08,color*.68);
-    if(muestras>=w*h*.03){
-      for(let p=0;p<pano.length;p++){
-        const i=p*4,r=raw[i],g=raw[i+1],b=raw[i+2],frio=Math.max(g,b);
-        if(Math.min(r,g,b)>=145&&Math.max(r,g,b)-Math.min(r,g,b)<=90)continue;
-        let t=Math.max(0,Math.min(1,((frio-r)/Math.max(32,frio)-desde)/(hasta-desde)));
-        pano[p]=t*t*(3-2*t);
-      }
-      ytgProtegerBordes(pano,raw,w,h,bolas,left,top);
-    }
-    // Mantener el 70 % de los canales del paño: un oscurecimiento del
-    // 30 %, sin sustituir ningún píxel visible por negro ni por otro color.
-    // La máscara protegida atenúa el cambio suavemente junto a las bolas.
-    const brilloPano=.70;
-    let rr=0,gg=0,bb=0,n=0;
-    for(let p=0;p<pano.length;p++){
-      const i=p*4;
-      if(out[i+3]&&pano[p]>.95){rr+=out[i];gg+=out[i+1];bb+=out[i+2];n++;}
-    }
-    // Si el recorte rebasa la cámara, prolongar el tono local del paño
-    // en ese margen vacío, en vez de introducir un borde casi negro.
-    if(!n)for(let i=0;i<out.length;i+=4){if(out[i+3]){rr+=out[i];gg+=out[i+1];bb+=out[i+2];n++;}}
-    const fondo=[rr,gg,bb].map(v=>Math.round(v/Math.max(1,n)*brilloPano));
-    for(let p=0;p<pano.length;p++){
-      const i=p*4;
-      if(!out[i+3]){out[i]=fondo[0];out[i+1]=fondo[1];out[i+2]=fondo[2];out[i+3]=255;continue;}
-      const brillo=1-(1-brilloPano)*pano[p];
-      out[i]*=brillo;out[i+1]*=brillo;out[i+2]*=brillo;
-    }
-    ctx.putImageData(frame,0,0);
-    return {canvas:cv,sx:x-left,sy:y-top};
-  }
-
-  function ytgPintarLupa(g, v, cw, ch, objetivos, limpia=v){
+  function ytgPintarLupa(g, v, cw, ch, objetivos){
     const layout=ytgLoupeLayout(objetivos,cw,ch);if(!layout)return;
     const {o,bw,bh}=layout,box=layout;
     const {escala,rx0,ry0,rw,rh,letra}=layout.encuadre;
-    const lado=Math.max(rw,rh);
     // Ampliar el mismo cuadro corregido: el centroide y el destino ya
     // están expresados en estas coordenadas, sin volver a girar la imagen.
     g.save();
     g.beginPath(); g.rect(box.x, box.y, bw, bh); g.clip();
     g.fillStyle = '#131b22'; g.fillRect(box.x, box.y, bw, bh);
-    // Oscurecer únicamente el paño dentro de la lupa. Los anillos,
-    // puntos y flechas se dibujan después, conservando su brillo.
-    try{
-      const ahora=performance.now();
-      const reales=objetivos.map(t=>{
-        const track=ytgMotion.points[t.key];
-        const p=ytGuia.centroides[t.key]||(track&&ahora-track.seen<YTG_NEAR_HOLD_MS?track:null);
-        return p?{x:p.x,y:p.y,r:t.r,key:t.key}:null;
-      }).filter(Boolean);
-      const vistaLupa=ytgImagenLupaPano(v,limpia,rx0,ry0,lado,reales);
-      g.drawImage(vistaLupa.canvas,vistaLupa.sx,vistaLupa.sy,lado,lado,box.x,box.y,lado*escala,lado*escala);
-    }catch{
-      // Un fallo de lectura nunca debe impedir ver ni colocar la bola.
-      g.drawImage(v,rx0,ry0,rw,rh,box.x,box.y,bw,bh);
-    }
+    // Ampliación directa de la misma imagen que se ve en la mesa:
+    // sin oscurecer el paño, sin separar las bolas del fondo y sin
+    // reconstruir sus contornos. Un único escalado conserva el detalle.
+    g.drawImage(v,rx0,ry0,rw,rh,box.x,box.y,bw,bh);
     // El recorte también contiene los anillos y la flecha: con más zoom
     // una referencia parcialmente visible nunca invade la mesa principal.
     const EN = p => ({ x: box.x + (p.x - rx0) * escala, y: box.y + (p.y - ry0) * escala });
