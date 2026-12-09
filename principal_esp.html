@@ -22720,8 +22720,8 @@ function drawStartMarks(){
     if(previous&&previous.critical<=best.critical&&previous.other<=best.other) {ytgMotion.layout=candidate;return candidate;}
     ytgMotion.layout=best.box;return best.box;
   }
-  // Pizarra solo en la lupa. Conservar los píxeles nativos de la cámara
-  // hasta la ampliación final y proteger la silueta de cada bola detectada.
+  // Paño real, moderadamente oscurecido solo dentro de la lupa. Conservar
+  // sus matices y textura, los píxeles nativos y la silueta de las bolas.
   const ytgFondoLupa = { imagen:null, mascara:null };
   function ytgProtegerBordes(pano,raw,w,h,bolas,left,top){
     const seen=new Uint8Array(w*h),queue=new Int32Array(w*h);
@@ -22811,7 +22811,7 @@ function drawStartMarks(){
       }
     }
   }
-  function ytgImagenLupaPizarra(imagen,limpia,x,y,lado,bolas=[]){
+  function ytgImagenLupaPano(imagen,limpia,x,y,lado,bolas=[]){
     const cv=ytgFondoLupa.imagen||(ytgFondoLupa.imagen=document.createElement('canvas'));
     const mask=ytgFondoLupa.mascara||(ytgFondoLupa.mascara=document.createElement('canvas'));
     const left=Math.floor(x),top=Math.floor(y),w=Math.max(1,Math.ceil(x+lado)-left),h=Math.max(1,Math.ceil(y+lado)-top);
@@ -22838,10 +22838,24 @@ function drawStartMarks(){
       }
       ytgProtegerBordes(pano,raw,w,h,bolas,left,top);
     }
+    // Mantener el 70 % de los canales del paño: un oscurecimiento del
+    // 30 %, sin sustituir ningún píxel visible por negro ni por otro color.
+    // La máscara protegida atenúa el cambio suavemente junto a las bolas.
+    const brilloPano=.70;
+    let rr=0,gg=0,bb=0,n=0;
     for(let p=0;p<pano.length;p++){
       const i=p*4;
-      if(!out[i+3]){out[i]=19;out[i+1]=27;out[i+2]=34;out[i+3]=255;continue;}
-      const t=pano[p];out[i]+=(19-out[i])*t;out[i+1]+=(27-out[i+1])*t;out[i+2]+=(34-out[i+2])*t;
+      if(out[i+3]&&pano[p]>.95){rr+=out[i];gg+=out[i+1];bb+=out[i+2];n++;}
+    }
+    // Si el recorte rebasa la cámara, prolongar el tono local del paño
+    // en ese margen vacío, en vez de introducir un borde casi negro.
+    if(!n)for(let i=0;i<out.length;i+=4){if(out[i+3]){rr+=out[i];gg+=out[i+1];bb+=out[i+2];n++;}}
+    const fondo=[rr,gg,bb].map(v=>Math.round(v/Math.max(1,n)*brilloPano));
+    for(let p=0;p<pano.length;p++){
+      const i=p*4;
+      if(!out[i+3]){out[i]=fondo[0];out[i+1]=fondo[1];out[i+2]=fondo[2];out[i+3]=255;continue;}
+      const brillo=1-(1-brilloPano)*pano[p];
+      out[i]*=brillo;out[i+1]*=brillo;out[i+2]*=brillo;
     }
     ctx.putImageData(frame,0,0);
     return {canvas:cv,sx:x-left,sy:y-top};
@@ -22857,8 +22871,8 @@ function drawStartMarks(){
     g.save();
     g.beginPath(); g.rect(box.x, box.y, bw, bh); g.clip();
     g.fillStyle = '#131b22'; g.fillRect(box.x, box.y, bw, bh);
-    // Cambiar únicamente los píxeles del paño dentro de la lupa. Todos
-    // los anillos, puntos y flechas se dibujan después, sin modificación.
+    // Oscurecer únicamente el paño dentro de la lupa. Los anillos,
+    // puntos y flechas se dibujan después, conservando su brillo.
     try{
       const ahora=performance.now();
       const reales=objetivos.map(t=>{
@@ -22866,8 +22880,8 @@ function drawStartMarks(){
         const p=ytGuia.centroides[t.key]||(track&&ahora-track.seen<YTG_NEAR_HOLD_MS?track:null);
         return p?{x:p.x,y:p.y,r:t.r,key:t.key}:null;
       }).filter(Boolean);
-      const pizarra=ytgImagenLupaPizarra(v,limpia,rx0,ry0,lado,reales);
-      g.drawImage(pizarra.canvas,pizarra.sx,pizarra.sy,lado,lado,box.x,box.y,lado*escala,lado*escala);
+      const vistaLupa=ytgImagenLupaPano(v,limpia,rx0,ry0,lado,reales);
+      g.drawImage(vistaLupa.canvas,vistaLupa.sx,vistaLupa.sy,lado,lado,box.x,box.y,lado*escala,lado*escala);
     }catch{
       // Un fallo de lectura nunca debe impedir ver ni colocar la bola.
       g.drawImage(v,rx0,ry0,rw,rh,box.x,box.y,bw,bh);
