@@ -22210,6 +22210,9 @@ function drawStartMarks(){
     const g2 = lc.getContext('2d', { willReadFrequently:true });
     // Medir la imagen corregida y limpia, sin círculos ni letras pintados.
     g2.drawImage(vista.canvas, 0, 0);
+    let found={};
+    try{found=ytgFindMovingBalls(vista.canvas,H,objetivos);}catch{}
+    ytgMotion.observed={};
     let recienPuestas = 0;
     for(const o of objetivos){
       // Ventana de búsqueda de 1.6 radios alrededor del destino. El juez
@@ -22256,14 +22259,18 @@ function drawStartMarks(){
       const perdida = acierto < esperada * 0.12;
       const desvio = presencia ? Math.hypot(cenX - o.x, cenY - o.y) : Infinity;
       const tol = o.r * YTG_TOL_RADIO;
-      const exacta = presencia && desvio <= tol;
-      if(presencia){
+      const visible=ytgObservacionBola(found,o);
+      ytgMotion.observed[o.key]=visible;
+      const fiable=!!(presencia&&visible&&Math.hypot(cenX-visible.x,cenY-visible.y)<=o.r*.55);
+      const exacta = fiable && desvio <= tol;
+      ytgMotion.verified[o.key]=exacta;
+      if(fiable){
         ytGuia.centroides[o.key] = { x: cenX, y: cenY };
       } else {
         delete ytGuia.centroides[o.key];
       }
       const antesCerca = !!ytGuia.cerca[o.key];
-      ytGuia.cerca[o.key] = presencia && !exacta && !ytGuia.puestas[o.key];
+      ytGuia.cerca[o.key] = fiable && !exacta && !ytGuia.puestas[o.key];
       if(ytGuia.cerca[o.key] && !antesCerca) ytGuia.cercaDesde[o.key] = Date.now();
       if(!ytGuia.puestas[o.key]){
         ytGuia.firmes[o.key] = exacta ? (ytGuia.firmes[o.key] || 0) + 1 : 0;
@@ -22275,12 +22282,13 @@ function drawStartMarks(){
           recienPuestas++;
         }
       } else {
-        // Se suelta si la bola desapareció o si sigue presente pero se
-        // corrió más de la tolerancia (con histéresis de 1.4 para no
-        // parpadear); dos lecturas seguidas en ambos casos.
-        ytGuia.ausencias[o.key] = perdida ? (ytGuia.ausencias[o.key] || 0) + 1 : 0;
-        ytGuia.desvios[o.key] = (presencia && desvio > tol * 1.4) ? (ytGuia.desvios[o.key] || 0) + 1 : 0;
-        if(ytGuia.ausencias[o.key] >= 2 || ytGuia.desvios[o.key] >= 2){
+        // Ocultar una bola no prueba que haya salido de su sitio. Retener
+        // el verde y suspender la finalización hasta volver a comprobarla.
+        // Retirarlo solo al ver desplazamiento en tres lecturas completas.
+        ytGuia.ausencias[o.key] = !visible ? (ytGuia.ausencias[o.key] || 0) + 1 : 0;
+        const distanciaVisible=visible?(fiable?desvio:Math.hypot(visible.x-o.x,visible.y-o.y)):0;
+        ytGuia.desvios[o.key] = (visible&&distanciaVisible>tol*1.4) ? (ytGuia.desvios[o.key] || 0) + 1 : 0;
+        if(ytGuia.desvios[o.key] >= 3){
           ytGuia.puestas[o.key] = false;
           ytGuia.firmes[o.key] = 0;
           ytGuia.ausencias[o.key] = 0;
@@ -22296,8 +22304,13 @@ function drawStartMarks(){
         }
       }
     }
-    ytgUpdateMotion(vista.canvas,H,objetivos);
-    if(recienPuestas && ytGuia.puestas.white && ytGuia.puestas.yellow && ytGuia.puestas.red){
+    ytgUpdateMotion(vista.canvas,H,objetivos,found);
+    const todasVerificadas=['white','yellow','red'].every(key=>ytGuia.puestas[key]&&ytgMotion.verified[key]);
+    if(!todasVerificadas&&ytGuia.cierre){
+      clearTimeout(ytGuia.cierre);ytGuia.cierre=0;ytGuia.gloria=0;
+      ytgEstado('Coloque cada bola en su círculo: ámbar significa casi (afine un poquito), verde con su pip significa exacta.');
+    }
+    if(todasVerificadas&&!ytGuia.cierre){
       ytgAcorde();
       // El borde de gloria: las tres bolas emiten sus ondas a la vez y
       // el marco verde respira mientras el letrero anuncia la hazaña.
@@ -22310,7 +22323,7 @@ function drawStartMarks(){
       if(ytGuia.cierre) clearTimeout(ytGuia.cierre);
       ytGuia.cierre = setTimeout(() => {
         ytGuia.cierre = 0;
-        if(!(ytGuia.activa && ytGuia.puestas.white && ytGuia.puestas.yellow && ytGuia.puestas.red)) return;
+        if(!(ytGuia.activa&&['white','yellow','red'].every(key=>ytGuia.puestas[key]&&ytgMotion.verified[key]))) return;
         ytgDetener();
         ids('ytPlaceOverlay').style.display = 'none';
         ytActualizarFab(ytLeerJugada() ? 'volver' : null);
@@ -22466,8 +22479,22 @@ function drawStartMarks(){
   // despide sola cuando la bola queda verde.
   // La lupa responde a actividad reciente, sin alterar el juez de colocación.
   const YTG_NEAR_HOLD_MS = 2400;
-  const ytgMotion={canvas:null,points:{},near:{},active:null,focus:null,intentAt:-Infinity,layout:null};
-  function ytgMotionReset(){ytgMotion.points={};ytgMotion.near={};ytgMotion.active=null;ytgMotion.focus=null;ytgMotion.intentAt=-Infinity;ytgMotion.layout=null;}
+  const ytgMotion={canvas:null,points:{},near:{},active:null,focus:null,intentAt:-Infinity,layout:null,observed:{},verified:{},started:false};
+  function ytgMotionReset(){
+    ytgMotion.points={};ytgMotion.near={};ytgMotion.active=null;ytgMotion.focus=null;
+    ytgMotion.intentAt=-Infinity;ytgMotion.layout=null;ytgMotion.observed={};ytgMotion.verified={};ytgMotion.started=false;
+  }
+  function ytgObservacionBola(found,o,now=performance.now()){
+    // Para cambiar de bola o retirar un verde se exige un cuerpo de bola
+    // suficientemente completo. Una fracción bajo la mano no es movimiento.
+    const p=ytgMotion.points[o.key];
+    const options=(found[o.key]||[]).filter(c=>c.complete);
+    options.sort((a,b)=>{
+      const score=c=>c.quality+(p?Math.hypot(c.x-p.x,c.y-p.y)/Math.max(o.r*3,1):0);
+      return score(a)-score(b);
+    });
+    return options[0]||null;
+  }
   function ytgFindMovingBalls(source,H,objetivos){
     const cw=source.width,ch=source.height,scale=Math.min(1,800/cw);
     const cv=ytgMotion.canvas||(ytgMotion.canvas=document.createElement('canvas'));
@@ -22496,85 +22523,84 @@ function drawStartMarks(){
       }
       const key=keys[color-1],o=objetivos.find(o=>o.key===key),r=o.r*scale,area=Math.PI*r*r,bw=xmax-xmin+1,bh=ymax-ymin+1;
       if(n<Math.max(5,area*.18)||n>area*1.9||bw<r*.6||bh<r*.6||bw>r*3||bh>r*3||Math.max(bw/bh,bh/bw)>2||n/(bw*bh)<.35) continue;
-      found[key].push({x:sx/n/scale,y:sy/n/scale,quality:Math.abs(Math.log(n/area))+Math.abs(Math.log(bw/bh))});
+      const complete=n>=area*.55&&n<=area*1.55&&bw>=r*1.45&&bh>=r*1.45&&bw<=r*2.6&&bh<=r*2.6&&Math.max(bw/bh,bh/bw)<=1.4&&n/(bw*bh)>=.55;
+      found[key].push({x:sx/n/scale,y:sy/n/scale,quality:Math.abs(Math.log(n/area))+Math.abs(Math.log(bw/bh)),complete});
     }
     return found;
   }
   function ytgTrackMotion(found,objetivos,cw,now=performance.now()){
-    let entry=null;
+    const events=[];
     for(const o of objetivos){
-      const key=o.key,local=ytGuia.centroides[key];
-      let visit=ytgMotion.near[key],p=ytgMotion.points[key];
-      const options=(found[key]||[]).slice();
-      options.sort((a,b)=>{
-        const score=c=>c.quality+(p&&now-p.seen<1600?Math.hypot(c.x-p.x,c.y-p.y)/Math.max(o.r*3,1):0);
-        return score(a)-score(b);
-      });
-      const c=options[0],localNear=!ytGuia.puestas[key]&&local&&Number.isFinite(local.x)&&Number.isFinite(local.y);
-      // La detección global ya pasó los filtros de color, tamaño y forma.
-      // También puede abrir/sostener la lupa junto a una banda, sin exigir
-      // velocidad ni cambiar el juez que declara la bola bien colocada.
-      const radius=o.r*(visit&&now-visit.seen<YTG_NEAR_HOLD_MS?2.8:2.4);
-      const globalNear=!ytGuia.puestas[key]&&c&&Math.hypot(c.x-o.x,c.y-o.y)<=radius;
-      const near=!!(localNear||globalNear),at=localNear?local:c;
+      const key=o.key,c=ytgObservacionBola(found,o,now);
+      let p=ytgMotion.points[key],visit=ytgMotion.near[key];
       if(ytGuia.puestas[key]) delete ytgMotion.near[key];
-      else if(near){
-        if(!visit || now-visit.seen>=YTG_NEAR_HOLD_MS){
-          visit=ytgMotion.near[key]={entered:now,seen:now};
-          if(!entry || visit.entered>entry.at) entry={key,at:visit.entered};
-        }
-        visit.seen=now;
-      }
-      if(!at) continue;
-      const source=localNear?'local':'global';
-      if(!p || now-p.seen>=YTG_NEAR_HOLD_MS){
-        ytgMotion.points[key]={x:at.x,y:at.y,ax:at.x,ay:at.y,seen:now,moved:0,hits:0,amount:0,source};
+      if(!c){
+        // Conservar la última posición fiable y la selección. Desaparecer
+        // y reaparecer en el mismo sitio nunca genera una nueva intención.
+        if(p){p.visible=false;p.samples=0;p.hits=0;}
         continue;
       }
-      p.seen=now;
-      // No confundir el salto entre dos detectores con movimiento de la bola.
-      if(p.source!==source){p.x=p.ax=at.x;p.y=p.ay=at.y;p.hits=0;p.source=source;continue;}
-      p.x=(p.x+at.x)/2;p.y=(p.y+at.y)/2;
-      const distance=Math.hypot(p.x-p.ax,p.y-p.ay);
-      // Se acumula el desplazamiento desde un punto fijo: un ajuste lento
-      // también cuenta. Dos lecturas confirman el cambio frente al ruido.
-      const threshold=near
-        ? Math.max(cw/800*.8,o.r*(ytgMotion.focus===key?.10:.25))
-        : Math.max(cw/800*1.5,o.r*.70);
-      if(distance>threshold){
-        if(++p.hits>=2){p.moved=now;p.amount=distance;p.ax=p.x;p.ay=p.y;p.hits=0;}
-      }else{p.hits=0;}
+      if(!p){
+        p=ytgMotion.points[key]={x:c.x,y:c.y,ax:c.x,ay:c.y,seen:now,moved:0,hits:0,amount:0,samples:1,visible:true};
+      }else{
+        const continuous=p.visible&&now-p.seen<=1100;
+        p.samples=continuous?p.samples+1:1;
+        if(!continuous)p.hits=0;
+        p.x=c.x;p.y=c.y;p.seen=now;p.visible=true;
+        const dx=p.x-p.ax,dy=p.y-p.ay,distance=Math.hypot(dx,dy);
+        // Acumular desde un punto fijo permite detectar ajustes lentos.
+        // Otra bola necesita un desplazamiento mayor y tres lecturas
+        // completas coherentes antes de interrumpir la lupa seleccionada.
+        const other=ytgMotion.focus&&ytgMotion.focus!==key;
+        const threshold=Math.max(cw/800*.8,o.r*(other?.45:.10));
+        if(distance>threshold){
+          const consistent=!p.hits || dx*p.hx+dy*p.hy>0;
+          p.hits=consistent?p.hits+1:1;p.hx=dx;p.hy=dy;
+          if(p.hits>=3&&p.samples>=3){
+            p.moved=now;p.amount=distance;p.ax=p.x;p.ay=p.y;p.hits=0;
+            if(!ytGuia.puestas[key])events.push({key,amount:distance/o.r});
+          }
+        }else{p.hits=0;}
+      }
+      if(ytGuia.puestas[key])continue;
+      const distance=Math.hypot(c.x-o.x,c.y-o.y);
+      if(p.samples>=2&&distance<=o.r*(visit?2.8:2.4)){
+        if(!visit)visit=ytgMotion.near[key]={entered:now,seen:now,away:false};
+        visit.seen=now;visit.away=false;visit.farHits=0;
+      }else if(visit&&distance>o.r*3.2){
+        visit.farHits=(visit.farHits||0)+1;
+        if(visit.farHits>=2)visit.away=true;
+      }
     }
-    const recent=objetivos.filter(o=>{
-      const p=ytgMotion.points[o.key];return !ytGuia.puestas[o.key]&&p&&p.moved>0&&now-p.moved<3500&&now-p.seen<YTG_NEAR_HOLD_MS;
-    });
-    recent.sort((a,b)=>{
-      const pa=ytgMotion.points[a.key],pb=ytgMotion.points[b.key];
-      return pb.moved-pa.moved || (a.key===ytgMotion.active?-1:b.key===ytgMotion.active?1:pb.amount-pa.amount);
-    });
-    ytgMotion.active=recent.length?recent[0].key:null;
-    if(entry&&entry.at>ytgMotion.intentAt){ytgMotion.focus=entry.key;ytgMotion.intentAt=entry.at;}
-    const active=ytgMotion.active,p=active&&ytgMotion.points[active];
-    if(p&&p.moved>ytgMotion.intentAt){ytgMotion.focus=active;ytgMotion.intentAt=p.moved;}
-    // No volver a una bola quieta mientras la nueva elegida sigue visible,
-    // aunque aún esté lejos de su círculo y su movimiento se haya detenido.
-    const focused=ytgMotion.points[ytgMotion.focus];
-    if(!active&&(!focused||now-focused.seen>=YTG_NEAR_HOLD_MS||ytGuia.puestas[ytgMotion.focus])){
-      const local=objetivos.filter(o=>!ytGuia.puestas[o.key]&&ytgMotion.near[o.key]&&now-ytgMotion.near[o.key].seen<YTG_NEAR_HOLD_MS);
-      local.sort((a,b)=>ytgMotion.near[b.key].entered-ytgMotion.near[a.key].entered);
-      if(local.length) ytgMotion.focus=local[0].key;
+    if(ytgMotion.focus&&ytGuia.puestas[ytgMotion.focus]){
+      ytgMotion.focus=null;ytgMotion.layout=null;ytgMotion.intentAt=now;
+    }
+    // Reaparecer, perder visibilidad o perder el verde no son órdenes de
+    // cambio. Solo un desplazamiento confirmado puede quitar el foco.
+    const current=events.find(e=>e.key===ytgMotion.focus);
+    events.sort((a,b)=>b.amount-a.amount);
+    const chosen=current||events[0];
+    ytgMotion.active=chosen?chosen.key:null;
+    if(chosen){
+      if(ytgMotion.focus!==chosen.key)ytgMotion.layout=null;
+      ytgMotion.focus=chosen.key;ytgMotion.intentAt=now;ytgMotion.started=true;
+    }else if(!ytgMotion.focus&&!ytgMotion.started){
+      // Al abrir la guía se permite iniciar junto a un destino, incluso
+      // sin velocidad apreciable. Esto nunca desplaza una lupa ya activa.
+      const near=objetivos.filter(o=>!ytGuia.puestas[o.key]&&ytgMotion.near[o.key]&&!ytgMotion.near[o.key].away&&ytgMotion.points[o.key]?.visible);
+      near.sort((a,b)=>Math.hypot(ytgMotion.points[a.key].x-a.x,ytgMotion.points[a.key].y-a.y)/a.r-Math.hypot(ytgMotion.points[b.key].x-b.x,ytgMotion.points[b.key].y-b.y)/b.r);
+      if(near.length){ytgMotion.focus=near[0].key;ytgMotion.intentAt=now;ytgMotion.started=true;}
     }
   }
-  function ytgUpdateMotion(source,H,objetivos){
-    let found={};
-    try{found=ytgFindMovingBalls(source,H,objetivos);}catch{}
+  function ytgUpdateMotion(source,H,objetivos,found){
+    if(!found){try{found=ytgFindMovingBalls(source,H,objetivos);}catch{found={};}}
     ytgTrackMotion(found,objetivos,source.width);
   }
   function ytgElegirLupa(objetivos){
     const key=ytgMotion.focus,visit=key&&ytgMotion.near[key];
-    // Tolerar una ocultación breve por la mano sin perder el microajuste.
-    // Una nueva bola con movimiento confirmado conserva la prioridad.
-    if(!visit || ytGuia.puestas[key] || performance.now()-visit.seen>=YTG_NEAR_HOLD_MS) return null;
+    // Durante una ocultación mantener la vista en vivo en el mismo sitio.
+    // Solo una salida observada de la zona oculta la lupa de esta bola.
+    if(!visit||visit.away||ytGuia.puestas[key])return null;
     return objetivos.find(o=>o.key===key)||null;
   }
   function ytgEncuadreLupaBase(o,cw,ch){
@@ -22662,7 +22688,11 @@ function drawStartMarks(){
   }
 
   function ytgLoupeLayout(objetivos,cw,ch){
-    const o=ytgElegirLupa(objetivos);if(!o){ytgMotion.layout=null;return null;}
+    const o=ytgElegirLupa(objetivos);if(!o)return null;
+    // Fijar panel, dimensiones y recorte al abrir esta bola. El video
+    // continúa en vivo, pero ni el marco ni el destino persiguen la bola.
+    const prev=ytgMotion.layout;
+    if(prev&&prev.key===o.key&&prev.cw===cw&&prev.ch===ch&&prev.o.x===o.x&&prev.o.y===o.y&&prev.o.r===o.r)return prev;
     const now=performance.now(),margin=Math.max(8,cw/90);
     const encuadre=ytgEncuadreLupa(o,cw,ch);
     const {bw,bh,compacto}=encuadre;
@@ -22695,12 +22725,6 @@ function drawStartMarks(){
       }
       return {critical,other};
     };
-    const prev=ytgMotion.layout;
-    // Conservar la posición del panel aunque cambie un poco el margen
-    // necesario: el acercamiento lento no debe hacerlo saltar de sitio.
-    const candidate=prev&&prev.key===o.key&&prev.cw===cw&&prev.ch===ch?makeBox(prev.x,prev.y,prev.position):null;
-    const previous=candidate&&score(candidate);
-    if(previous&&!previous.critical&&!previous.other) {ytgMotion.layout=candidate;return candidate;}
     const choices=[];
     // Más posiciones que las nueve antiguas; el rótulo puede ir dentro si
     // no cabe fuera. Si la mesa está ocupada, priman la bola en ajuste y
@@ -22716,8 +22740,6 @@ function drawStartMarks(){
       Math.hypot(b.box.x+bw/2-o.x,b.box.y+bh/2-o.y)-Math.hypot(a.box.x+bw/2-o.x,a.box.y+bh/2-o.y));
     const best=choices[0];
     if(!best){ytgMotion.layout=null;return null;}
-    // Evitar saltos por variaciones pequeñas del centro detectado.
-    if(previous&&previous.critical<=best.critical&&previous.other<=best.other) {ytgMotion.layout=candidate;return candidate;}
     ytgMotion.layout=best.box;return best.box;
   }
   function ytgPintarLupa(g, v, cw, ch, objetivos){
