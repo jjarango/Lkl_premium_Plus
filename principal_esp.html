@@ -22642,25 +22642,28 @@ function drawStartMarks(){
         ? previous.source===c.source&&c.area/previous.area>=.55&&c.area/previous.area<=1.8
         : ytgFormaComparable(previous,c);
       const stepX=c.x-q.x,stepY=c.y-q.y,step=Math.hypot(stepX,stepY);
-      // No comparar con posiciones de hace muchos segundos: una posición
-      // antigua o una reaparición aislada no autoriza a abrir la lupa.
+      // Una pérdida prolongada o un cambio grande de superficie visible
+      // inicia otra observación: no convertir la reaparición en movimiento.
       if(gap>1800||now-q.since>6000||!stable){q.ax=c.x;q.ay=c.y;q.since=now;q.hits=0;q.anchorShape=c;}
       q.x=c.x;q.y=c.y;q.seen=now;q.shape=c;
       const dx=q.x-q.ax,dy=q.y-q.ay;distance=Math.hypot(dx,dy);
       const threshold=Math.max(cw/800*(local?.55:.8),o.r*(local?.12:c.complete?.20:.25));
-      const supported=!local||ytgCambioLocal(previous,c,o);
-      if(stable&&gap<=1800&&supported&&step>Math.max(.10,cw/800*.06)){
+      if(stable&&gap<=1800&&step>Math.max(.10,cw/800*.06)){
         const forward=stepX*dx+stepY*dy>0;
         const consistent=!q.hits||stepX*q.hx+stepY*q.hy>0;
         if(forward){
           q.hits=consistent?q.hits+1:1;q.hx=stepX;q.hy=stepY;
-          moving=q.hits>=2&&distance>=threshold&&(!local||ytgTrasladoLocal(q.anchorShape,c,o));
+          // Comparar el recorrido acumulado con su imagen de referencia.
+          // Un paso muy pequeño puede añadir o quitar solo unos píxeles
+          // blancos: eso no debe borrar los pasos reales ya observados.
+          // Exigir también traslación del dibujo evita activar la lupa
+          // solo por tapar/destapar una bola inmóvil con la mano.
+          moving=q.hits>=2&&distance>=threshold&&(!local||(
+            ytgCambioLocal(q.anchorShape,c,o)&&ytgTrasladoLocal(q.anchorShape,c,o)));
         }else q.hits=0;
-      }else if(!supported){
-        // Una ocultación mueve el centro aparente. No guardar ese salto
-        // para que después se convierta en un falso desplazamiento.
-        q.ax=c.x;q.ay=c.y;q.since=now;q.hits=0;q.anchorShape=c;
       }
+      // Una lectura idéntica o insuficiente conserva la referencia.
+      // Por sí sola no confirma movimiento ni renueva su autorización.
     }
     if(moving){
       p.moved=now;p.amount=distance;q.ax=c.x;q.ay=c.y;q.since=now;q.hits=0;q.anchorShape=c;
