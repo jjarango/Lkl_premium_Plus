@@ -22195,6 +22195,55 @@ function drawStartMarks(){
   // seria, a la altura de quien coloca con lupa.
   const YTG_TOL_RADIO = 0.25;
 
+  // Conservar las comprobaciones exactas durante interrupciones breves.
+  // La fanfarria pertenece a una colocación, no a cada intento de cerrar.
+  const YTG_EXACTA_GRACIA_MS = 1350;
+  const ytgFinal = {exactas:{},celebrada:false,token:0};
+  function ytgFinalCancelar(){
+    if(ytGuia.cierre){clearTimeout(ytGuia.cierre);ytGuia.cierre=0;}
+    ytgFinal.token++;
+    ytGuia.gloria=0;
+  }
+  function ytgFinalReset(){
+    ytgFinalCancelar();
+    ytgFinal.exactas={};ytgFinal.celebrada=false;
+  }
+  function ytgFinalLista(now=performance.now()){
+    return ytGuia.activa&&['white','yellow','red'].every(key=>
+      ytGuia.puestas[key]&&!(ytGuia.desvios[key]>0)
+      &&now-(ytgFinal.exactas[key]??-Infinity)<=YTG_EXACTA_GRACIA_MS);
+  }
+  function ytgFinalActualizar(){
+    if(!ytgFinalLista()){
+      if(ytGuia.cierre){
+        ytgFinalCancelar();
+        ytgEstado('Coloque cada bola en su círculo: ámbar significa casi (afine un poquito), verde con su pip significa exacta.');
+      }
+      return;
+    }
+    if(ytGuia.cierre)return;
+    if(!ytgFinal.celebrada){
+      ytgFinal.celebrada=true;
+      ytgAcorde();
+      ytGuia.gloria=Date.now();
+      ytGuia.festejos.white=ytGuia.festejos.yellow=ytGuia.festejos.red=Date.now();
+    }
+    ytgEstado('Las tres bolas están exactas. Volviendo a la app en 3 segundos…');
+    const token=++ytgFinal.token;
+    ytGuia.cierre=setTimeout(()=>{
+      if(token!==ytgFinal.token)return;
+      ytGuia.cierre=0;
+      if(!ytgFinalLista()){
+        ytGuia.gloria=0;
+        ytgEstado('Coloque cada bola en su círculo: ámbar significa casi (afine un poquito), verde con su pip significa exacta.');
+        return;
+      }
+      ytgDetener();
+      ids('ytPlaceOverlay').style.display='none';
+      ytActualizarFab(ytLeerJugada()?'volver':null);
+    },3000);
+  }
+
   function ytgMuestrear(){
     if(!ytGuia.activa || !ytGuia.video || !ytGuia.video.videoWidth) return;
     const v = ytGuia.video, cw = v.videoWidth, ch = v.videoHeight;
@@ -22217,10 +22266,7 @@ function drawStartMarks(){
       ytgMotion.local={};ytgMotion.wide={};
       for(const o of objetivos)ytgMotion.wide[o.key]=ytgBuscarLocalAmplia(g2,o,cw,ch);
       ytgUpdateMotion(vista.canvas,H,objetivos,{});
-      if(ytGuia.cierre&&objetivos.some(o=>!ytgMotion.wide[o.key])){
-        clearTimeout(ytGuia.cierre);ytGuia.cierre=0;ytGuia.gloria=0;
-        ytgEstado('Coloque cada bola en su círculo: ámbar significa casi (afine un poquito), verde con su pip significa exacta.');
-      }
+      ytgFinalActualizar();
       return;
     }
     ytgMotion.judgedAt=sampleNow;
@@ -22280,6 +22326,11 @@ function drawStartMarks(){
       const fiable=!!(presencia&&visible&&Math.hypot(cenX-visible.x,cenY-visible.y)<=o.r*.55);
       const exacta = fiable && desvio <= tol;
       ytgMotion.verified[o.key]=exacta;
+      const exactaAnterior=ytgFinal.exactas[o.key]??-Infinity;
+      const distanciaVisible=visible?(fiable?desvio:Math.hypot(visible.x-o.x,visible.y-o.y)):0;
+      const fuera=!!(visible&&distanciaVisible>tol*1.4);
+      if(exacta)ytgFinal.exactas[o.key]=sampleNow;
+      else if(fuera)delete ytgFinal.exactas[o.key];
       if(fiable){
         ytGuia.centroides[o.key] = { x: cenX, y: cenY };
       } else {
@@ -22289,7 +22340,10 @@ function drawStartMarks(){
       ytGuia.cerca[o.key] = fiable && !exacta && !ytGuia.puestas[o.key];
       if(ytGuia.cerca[o.key] && !antesCerca) ytGuia.cercaDesde[o.key] = Date.now();
       if(!ytGuia.puestas[o.key]){
-        ytGuia.firmes[o.key] = exacta ? (ytGuia.firmes[o.key] || 0) + 1 : 0;
+        // Mantener una primera lectura exacta durante una pérdida breve.
+        // Siguen haciendo falta dos observaciones exactas del cuerpo completo.
+        if(exacta)ytGuia.firmes[o.key]=(sampleNow-exactaAnterior<=YTG_EXACTA_GRACIA_MS?(ytGuia.firmes[o.key]||0):0)+1;
+        else if(fuera||sampleNow-(ytgFinal.exactas[o.key]??-Infinity)>YTG_EXACTA_GRACIA_MS)ytGuia.firmes[o.key]=0;
         if(ytGuia.firmes[o.key] >= 2){
           ytGuia.puestas[o.key] = true;
           ytGuia.cerca[o.key] = false;
@@ -22302,10 +22356,12 @@ function drawStartMarks(){
         // el verde y suspender la finalización hasta volver a comprobarla.
         // Retirarlo solo al ver desplazamiento en tres lecturas completas.
         ytGuia.ausencias[o.key] = !visible ? (ytGuia.ausencias[o.key] || 0) + 1 : 0;
-        const distanciaVisible=visible?(fiable?desvio:Math.hypot(visible.x-o.x,visible.y-o.y)):0;
-        ytGuia.desvios[o.key] = (visible&&distanciaVisible>tol*1.4) ? (ytGuia.desvios[o.key] || 0) + 1 : 0;
+        ytGuia.desvios[o.key] = fuera ? (ytGuia.desvios[o.key] || 0) + 1 : 0;
         if(ytGuia.desvios[o.key] >= 3){
           ytGuia.puestas[o.key] = false;
+          // Solo un desplazamiento confirmado permite otra fanfarria.
+          ytgFinal.celebrada=false;
+          delete ytgFinal.exactas[o.key];
           ytGuia.firmes[o.key] = 0;
           ytGuia.ausencias[o.key] = 0;
           ytGuia.desvios[o.key] = 0;
@@ -22321,30 +22377,7 @@ function drawStartMarks(){
       }
     }
     ytgUpdateMotion(vista.canvas,H,objetivos,found);
-    const todasVerificadas=['white','yellow','red'].every(key=>ytGuia.puestas[key]&&ytgMotion.verified[key]);
-    if(!todasVerificadas&&ytGuia.cierre){
-      clearTimeout(ytGuia.cierre);ytGuia.cierre=0;ytGuia.gloria=0;
-      ytgEstado('Coloque cada bola en su círculo: ámbar significa casi (afine un poquito), verde con su pip significa exacta.');
-    }
-    if(todasVerificadas&&!ytGuia.cierre){
-      ytgAcorde();
-      // El borde de gloria: las tres bolas emiten sus ondas a la vez y
-      // el marco verde respira mientras el letrero anuncia la hazaña.
-      ytGuia.gloria = Date.now();
-      ytGuia.festejos.white = ytGuia.festejos.yellow = ytGuia.festejos.red = Date.now();
-      ytgEstado('Las tres bolas están exactas. Volviendo a la app en 3 segundos…');
-      // Regreso automático: tras el acorde, el velo se cierra solo y la
-      // app queda lista para estudiar y tacar, sin viaje hasta el PC.
-      // El botón morado de «volver» queda abajo para la siguiente vuelta.
-      if(ytGuia.cierre) clearTimeout(ytGuia.cierre);
-      ytGuia.cierre = setTimeout(() => {
-        ytGuia.cierre = 0;
-        if(!(ytGuia.activa&&['white','yellow','red'].every(key=>ytGuia.puestas[key]&&ytgMotion.verified[key]))) return;
-        ytgDetener();
-        ids('ytPlaceOverlay').style.display = 'none';
-        ytActualizarFab(ytLeerJugada() ? 'volver' : null);
-      }, 3000);
-    }
+    ytgFinalActualizar();
   }
 
   // Espacio libre para las letras de la guía. Este mapa visual no interviene
@@ -22497,6 +22530,7 @@ function drawStartMarks(){
   const YTG_NEAR_HOLD_MS = 2400;
   const ytgMotion={canvas:null,points:{},near:{},active:null,focus:null,intentAt:-Infinity,layout:null,observed:{},verified:{},local:{},wide:{},judgedAt:0,started:false};
   function ytgMotionReset(){
+    ytgFinalReset();
     ytgMotion.points={};ytgMotion.near={};ytgMotion.active=null;ytgMotion.focus=null;
     ytgMotion.intentAt=-Infinity;ytgMotion.layout=null;ytgMotion.observed={};ytgMotion.verified={};ytgMotion.local={};ytgMotion.wide={};ytgMotion.judgedAt=0;ytgMotion.started=false;
   }
