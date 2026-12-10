@@ -22826,43 +22826,15 @@ function drawStartMarks(){
   }
 
   function ytgEncuadreLupa(o,cw,ch){
-    // Recuadro un 20 % mayor que el compacto anterior. Se conserva el
-    // zoom aumentado ya aprobado: las bolas no se hacen más pequeñas.
+    // Conservar las dimensiones y el aumento aprobados. El destino queda
+    // exactamente en el centro; la bola se acerca a él dentro de la imagen.
     const base=ytgEncuadreLupaBase(o,cw,ch);
-    const escala=base.escala*1.20,{ball,letra}=base;
+    const escala=base.escala*1.20;
     const bw=base.bw*1.20,bh=base.bh*1.20;
     const rw=bw/escala,rh=bh/escala;
-    const rb=o.r*1.2,rt=o.r+14/escala;
-    const limitar=(v,min,max)=>Math.max(min,Math.min(max,v));
-    const eje=(p,t,lado)=>{
-      const inicio=Math.min(p-rb,t-rt),fin=Math.max(p+rb,t+rt);
-      const caben=fin-inicio<=lado;
-      const min=caben?fin-lado:p+rb-lado,max=caben?inicio:p-rb;
-      // Centrar en la bola. Cuando no caben ambas figuras completas,
-      // acercar el destino al campo visible, conservando la bola entera.
-      const ideal=(caben?p:(p+t)/2)-lado/2;
-      return {pos:limitar(ideal,min,max),min,max};
-    };
-    const ex=eje(ball.x,o.x,rw),ey=eje(ball.y,o.y,rh);
-    let rx0=ex.pos,ry0=ey.pos;
-    // Aprovechar el margen disponible para dejar libre la letra de la
-    // esquina. Estos desplazamientos respetan los límites de cada eje.
-    const labelRight=letra+14,labelBottom=letra+12;
-    const puntos=[{p:ball,r:rb*escala},{p:o,r:rt*escala}];
-    const invasion=(x,y)=>puntos.reduce((s,{p,r})=>{
-      const px=(p.x-x)*escala,py=(p.y-y)*escala;
-      const d=Math.hypot(px-limitar(px,6,labelRight),py-limitar(py,3,labelBottom));
-      return s+Math.max(0,r-d);
-    },0);
-    let mejor={x:rx0,y:ry0,error:invasion(rx0,ry0),mov:0};
-    if(mejor.error>0){
-      for(const fx of [0,.5,1])for(const fy of [0,.5,1]){
-        const x=rx0+(ex.min-rx0)*fx,y=ry0+(ey.min-ry0)*fy;
-        const error=invasion(x,y),mov=Math.hypot(x-rx0,y-ry0);
-        if(error<mejor.error-1e-6 || (Math.abs(error-mejor.error)<1e-6&&mov<mejor.mov)) mejor={x,y,error,mov};
-      }
-      rx0=mejor.x;ry0=mejor.y;
-    }
+    const rx0=o.x-rw/2,ry0=o.y-rh/2;
+    // No desplazar el recorte para seguir la bola ni para acomodar letras.
+    // ytgLoupeLayout conserva este encuadre y el recuadro durante el ajuste.
     return {...base,bw,bh,escala,rx0,ry0,rw,rh};
   }
 
