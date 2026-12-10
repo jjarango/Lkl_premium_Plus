@@ -22206,6 +22206,58 @@ function drawStartMarks(){
   // seria, a la altura de quien coloca con lupa.
   const YTG_TOL_RADIO = 0.25;
 
+  // Conservar las comprobaciones exactas durante interrupciones breves.
+  // La fanfarria pertenece a una colocación, no a cada intento de cerrar.
+  const YTG_EXACTA_GRACIA_MS = 1350;
+  const ytgFinal = {exactas:{},celebrada:false,token:0};
+  function ytgFinalCancelar(){
+    if(ytGuia.cierre){clearTimeout(ytGuia.cierre);ytGuia.cierre=0;}
+    ytgFinal.token++;
+    ytGuia.gloria=0;
+  }
+  function ytgFinalReset(nuevaSesion=false){
+    ytgFinalCancelar();
+    ytgFinal.exactas={};
+    // Solo iniciar otra guía habilita la fanfarria. Recalibrar, perder
+    // una lectura o recolocar una bola dentro de esta guía no la rearma.
+    if(nuevaSesion)ytgFinal.celebrada=false;
+  }
+  function ytgFinalLista(now=performance.now()){
+    return ytGuia.activa&&['white','yellow','red'].every(key=>
+      ytGuia.puestas[key]&&!(ytGuia.desvios[key]>0)
+      &&now-(ytgFinal.exactas[key]??-Infinity)<=YTG_EXACTA_GRACIA_MS);
+  }
+  function ytgFinalActualizar(){
+    if(!ytgFinalLista()){
+      if(ytGuia.cierre){
+        ytgFinalCancelar();
+        ytgEstado("Her topu kendi dairesine koyun: kehribar neredeyse demektir (biraz ince ayar yapın), sesli yeşil ise tam demektir.");
+      }
+      return;
+    }
+    if(ytGuia.cierre)return;
+    if(!ytgFinal.celebrada){
+      ytgFinal.celebrada=true;
+      ytgAcorde();
+      ytGuia.gloria=Date.now();
+      ytGuia.festejos.white=ytGuia.festejos.yellow=ytGuia.festejos.red=Date.now();
+    }
+    ytgEstado("Üç top da tam yerinde. 3 saniye içinde uygulamaya dönülüyor…");
+    const token=++ytgFinal.token;
+    ytGuia.cierre=setTimeout(()=>{
+      if(token!==ytgFinal.token)return;
+      ytGuia.cierre=0;
+      if(!ytgFinalLista()){
+        ytGuia.gloria=0;
+        ytgEstado("Her topu kendi dairesine koyun: kehribar neredeyse demektir (biraz ince ayar yapın), sesli yeşil ise tam demektir.");
+        return;
+      }
+      ytgDetener();
+      ids('ytPlaceOverlay').style.display='none';
+      ytActualizarFab(ytLeerJugada()?'volver':null);
+    },3000);
+  }
+
   function ytgMuestrear(){
     if(!ytGuia.activa || !ytGuia.video || !ytGuia.video.videoWidth) return;
     const v = ytGuia.video, cw = v.videoWidth, ch = v.videoHeight;
@@ -22221,6 +22273,20 @@ function drawStartMarks(){
     const g2 = lc.getContext('2d', { willReadFrequently:true });
     // Medir la imagen corregida y limpia, sin círculos ni letras pintados.
     g2.drawImage(vista.canvas, 0, 0);
+    const sampleNow=performance.now();
+    if(ytgMotion.judgedAt&&sampleNow-ytgMotion.judgedAt<420){
+      // Leer el acercamiento cada 150 ms. El juez de colocación conserva
+      // su cadencia de aproximadamente 450 ms y sus filtros de exactitud.
+      ytgMotion.local={};ytgMotion.wide={};
+      for(const o of objetivos)ytgMotion.wide[o.key]=ytgBuscarLocalAmplia(g2,o,cw,ch);
+      ytgUpdateMotion(vista.canvas,H,objetivos,{});
+      ytgFinalActualizar();
+      return;
+    }
+    ytgMotion.judgedAt=sampleNow;
+    let found={};
+    try{found=ytgFindMovingBalls(vista.canvas,H,objetivos);}catch{}
+    ytgMotion.observed={};ytgMotion.local={};ytgMotion.wide={};
     let recienPuestas = 0;
     for(const o of objetivos){
       // Ventana de búsqueda de 1.6 radios alrededor del destino. El juez
@@ -22265,19 +22331,33 @@ function drawStartMarks(){
       const esperada = Math.PI * o.r * o.r / 4;
       const presencia = acierto >= esperada * 0.30;
       const perdida = acierto < esperada * 0.12;
+      if(presencia)ytgMotion.local[o.key]=ytgLecturaLocal(o,marca,cenX,cenY,x0,y0,w,hh,rBusca);
+      ytgMotion.wide[o.key]=ytgBuscarLocalAmplia(g2,o,cw,ch);
       const desvio = presencia ? Math.hypot(cenX - o.x, cenY - o.y) : Infinity;
       const tol = o.r * YTG_TOL_RADIO;
-      const exacta = presencia && desvio <= tol;
-      if(presencia){
+      const visible=ytgObservacionBola(found,o);
+      ytgMotion.observed[o.key]=visible;
+      const fiable=!!(presencia&&visible&&Math.hypot(cenX-visible.x,cenY-visible.y)<=o.r*.55);
+      const exacta = fiable && desvio <= tol;
+      ytgMotion.verified[o.key]=exacta;
+      const exactaAnterior=ytgFinal.exactas[o.key]??-Infinity;
+      const distanciaVisible=visible?(fiable?desvio:Math.hypot(visible.x-o.x,visible.y-o.y)):0;
+      const fuera=!!(visible&&distanciaVisible>tol*1.4);
+      if(exacta)ytgFinal.exactas[o.key]=sampleNow;
+      else if(fuera)delete ytgFinal.exactas[o.key];
+      if(fiable){
         ytGuia.centroides[o.key] = { x: cenX, y: cenY };
       } else {
         delete ytGuia.centroides[o.key];
       }
       const antesCerca = !!ytGuia.cerca[o.key];
-      ytGuia.cerca[o.key] = presencia && !exacta && !ytGuia.puestas[o.key];
+      ytGuia.cerca[o.key] = fiable && !exacta && !ytGuia.puestas[o.key];
       if(ytGuia.cerca[o.key] && !antesCerca) ytGuia.cercaDesde[o.key] = Date.now();
       if(!ytGuia.puestas[o.key]){
-        ytGuia.firmes[o.key] = exacta ? (ytGuia.firmes[o.key] || 0) + 1 : 0;
+        // Mantener una primera lectura exacta durante una pérdida breve.
+        // Siguen haciendo falta dos observaciones exactas del cuerpo completo.
+        if(exacta)ytGuia.firmes[o.key]=(sampleNow-exactaAnterior<=YTG_EXACTA_GRACIA_MS?(ytGuia.firmes[o.key]||0):0)+1;
+        else if(fuera||sampleNow-(ytgFinal.exactas[o.key]??-Infinity)>YTG_EXACTA_GRACIA_MS)ytGuia.firmes[o.key]=0;
         if(ytGuia.firmes[o.key] >= 2){
           ytGuia.puestas[o.key] = true;
           ytGuia.cerca[o.key] = false;
@@ -22286,13 +22366,15 @@ function drawStartMarks(){
           recienPuestas++;
         }
       } else {
-        // Se suelta si la bola desapareció o si sigue presente pero se
-        // corrió más de la tolerancia (con histéresis de 1.4 para no
-        // parpadear); dos lecturas seguidas en ambos casos.
-        ytGuia.ausencias[o.key] = perdida ? (ytGuia.ausencias[o.key] || 0) + 1 : 0;
-        ytGuia.desvios[o.key] = (presencia && desvio > tol * 1.4) ? (ytGuia.desvios[o.key] || 0) + 1 : 0;
-        if(ytGuia.ausencias[o.key] >= 2 || ytGuia.desvios[o.key] >= 2){
+        // Ocultar una bola no prueba que haya salido de su sitio. Retener
+        // el verde y suspender la finalización hasta volver a comprobarla.
+        // Retirarlo solo al ver desplazamiento en tres lecturas completas.
+        ytGuia.ausencias[o.key] = !visible ? (ytGuia.ausencias[o.key] || 0) + 1 : 0;
+        ytGuia.desvios[o.key] = fuera ? (ytGuia.desvios[o.key] || 0) + 1 : 0;
+        if(ytGuia.desvios[o.key] >= 3){
           ytGuia.puestas[o.key] = false;
+          // Retirar el verde no habilita otra fanfarria en esta sesión.
+          delete ytgFinal.exactas[o.key];
           ytGuia.firmes[o.key] = 0;
           ytGuia.ausencias[o.key] = 0;
           ytGuia.desvios[o.key] = 0;
@@ -22307,26 +22389,8 @@ function drawStartMarks(){
         }
       }
     }
-    ytgUpdateMotion(vista.canvas,H,objetivos);
-    if(recienPuestas && ytGuia.puestas.white && ytGuia.puestas.yellow && ytGuia.puestas.red){
-      ytgAcorde();
-      // El borde de gloria: las tres bolas emiten sus ondas a la vez y
-      // el marco verde respira mientras el letrero anuncia la hazaña.
-      ytGuia.gloria = Date.now();
-      ytGuia.festejos.white = ytGuia.festejos.yellow = ytGuia.festejos.red = Date.now();
-      ytgEstado("Üç top da tam yerinde. 3 saniye içinde uygulamaya dönülüyor…");
-      // Regreso automático: tras el acorde, el velo se cierra solo y la
-      // app queda lista para estudiar y tacar, sin viaje hasta el PC.
-      // El botón morado de «volver» queda abajo para la siguiente vuelta.
-      if(ytGuia.cierre) clearTimeout(ytGuia.cierre);
-      ytGuia.cierre = setTimeout(() => {
-        ytGuia.cierre = 0;
-        if(!(ytGuia.activa && ytGuia.puestas.white && ytGuia.puestas.yellow && ytGuia.puestas.red)) return;
-        ytgDetener();
-        ids('ytPlaceOverlay').style.display = 'none';
-        ytActualizarFab(ytLeerJugada() ? 'volver' : null);
-      }, 3000);
-    }
+    ytgUpdateMotion(vista.canvas,H,objetivos,found);
+    ytgFinalActualizar();
   }
 
   // Espacio libre para las letras de la guía. Este mapa visual no interviene
@@ -22477,8 +22541,34 @@ function drawStartMarks(){
   // despide sola cuando la bola queda verde.
   // La lupa responde a actividad reciente, sin alterar el juez de colocación.
   const YTG_NEAR_HOLD_MS = 2400;
-  const ytgMotion={canvas:null,points:{},near:{},active:null,focus:null,intentAt:-Infinity,layout:null};
-  function ytgMotionReset(){ytgMotion.points={};ytgMotion.near={};ytgMotion.active=null;ytgMotion.focus=null;ytgMotion.intentAt=-Infinity;ytgMotion.layout=null;}
+  const ytgMotion={canvas:null,points:{},near:{},active:null,focus:null,intentAt:-Infinity,layout:null,observed:{},verified:{},local:{},wide:{},judgedAt:0,started:false};
+  function ytgMotionReset(nuevaSesion=false){
+    ytgFinalReset(nuevaSesion);
+    ytgMotion.points={};ytgMotion.near={};ytgMotion.active=null;ytgMotion.focus=null;
+    ytgMotion.intentAt=-Infinity;ytgMotion.layout=null;ytgMotion.observed={};ytgMotion.verified={};ytgMotion.local={};ytgMotion.wide={};ytgMotion.judgedAt=0;ytgMotion.started=false;
+  }
+  function ytgObservacionBola(found,o,now=performance.now()){
+    // La lectura del destino tiene prioridad sobre otra mancha del mismo
+    // color. Una bola parcialmente visible no debe cambiar de identidad
+    // porque otro objeto claro sí parezca una silueta completa.
+    const p=ytgMotion.points[o.key],local=ytgMotion.local[o.key];
+    let options=(found[o.key]||[]).filter(c=>c.complete);
+    if(local){
+      const compatibles=options.filter(c=>Math.hypot(c.x-local.x,c.y-local.y)<=o.r*.55);
+      if(compatibles.length)options=compatibles;
+      else if(Math.hypot(local.x-o.x,local.y-o.y)<=o.r*.6){
+        // Sigue habiendo color de bola junto al destino, pero ninguna
+        // silueta completa compatible. Es una lectura incompleta; no es
+        // evidencia de que la bola saltó a otra zona de la mesa.
+        return null;
+      }
+    }
+    options.sort((a,b)=>{
+      const score=c=>c.quality+(p?Math.hypot(c.x-p.x,c.y-p.y)/Math.max(o.r*3,1):0);
+      return score(a)-score(b);
+    });
+    return options[0]||null;
+  }
   function ytgFindMovingBalls(source,H,objetivos){
     const cw=source.width,ch=source.height,scale=Math.min(1,800/cw);
     const cv=ytgMotion.canvas||(ytgMotion.canvas=document.createElement('canvas'));
@@ -22507,85 +22597,200 @@ function drawStartMarks(){
       }
       const key=keys[color-1],o=objetivos.find(o=>o.key===key),r=o.r*scale,area=Math.PI*r*r,bw=xmax-xmin+1,bh=ymax-ymin+1;
       if(n<Math.max(5,area*.18)||n>area*1.9||bw<r*.6||bh<r*.6||bw>r*3||bh>r*3||Math.max(bw/bh,bh/bw)>2||n/(bw*bh)<.35) continue;
-      found[key].push({x:sx/n/scale,y:sy/n/scale,quality:Math.abs(Math.log(n/area))+Math.abs(Math.log(bw/bh))});
+      const complete=n>=area*.55&&n<=area*1.55&&bw>=r*1.45&&bh>=r*1.45&&bw<=r*2.6&&bh<=r*2.6&&Math.max(bw/bh,bh/bw)<=1.4&&n/(bw*bh)>=.55;
+      // Seguimiento parcial: nunca se usa este criterio para dar el verde.
+      const trackable=n>=area*.32&&bw>=r*1.05&&bh>=r*1.05&&Math.max(bw/bh,bh/bw)<=1.65&&n/(bw*bh)>=.48;
+      found[key].push({x:sx/n/scale,y:sy/n/scale,quality:Math.abs(Math.log(n/area))+Math.abs(Math.log(bw/bh)),complete,trackable,area:n/(scale*scale),width:bw/scale,height:bh/scale});
     }
     return found;
   }
-  function ytgTrackMotion(found,objetivos,cw,now=performance.now()){
-    let entry=null;
-    for(const o of objetivos){
-      const key=o.key,local=ytGuia.centroides[key];
-      let visit=ytgMotion.near[key],p=ytgMotion.points[key];
-      const options=(found[key]||[]).slice();
-      options.sort((a,b)=>{
-        const score=c=>c.quality+(p&&now-p.seen<1600?Math.hypot(c.x-p.x,c.y-p.y)/Math.max(o.r*3,1):0);
-        return score(a)-score(b);
-      });
-      const c=options[0],localNear=!ytGuia.puestas[key]&&local&&Number.isFinite(local.x)&&Number.isFinite(local.y);
-      // La detección global ya pasó los filtros de color, tamaño y forma.
-      // También puede abrir/sostener la lupa junto a una banda, sin exigir
-      // velocidad ni cambiar el juez que declara la bola bien colocada.
-      const radius=o.r*(visit&&now-visit.seen<YTG_NEAR_HOLD_MS?2.8:2.4);
-      const globalNear=!ytGuia.puestas[key]&&c&&Math.hypot(c.x-o.x,c.y-o.y)<=radius;
-      const near=!!(localNear||globalNear),at=localNear?local:c;
-      if(ytGuia.puestas[key]) delete ytgMotion.near[key];
-      else if(near){
-        if(!visit || now-visit.seen>=YTG_NEAR_HOLD_MS){
-          visit=ytgMotion.near[key]={entered:now,seen:now};
-          if(!entry || visit.entered>entry.at) entry={key,at:visit.entered};
-        }
-        visit.seen=now;
+  function ytgLecturaLocal(o,marca,cenX,cenY,x0,y0,w,h,rBusca){
+    // La lectura cercana original no depende de reconocer una silueta
+    // completa en el detector general. Se reserva para seguir y ampliar.
+    const cols=Math.ceil(w/2),rows=Math.ceil(h/2),mask=new Uint8Array(cols*rows);
+    let xmin=Infinity,ymin=Infinity,xmax=-Infinity,ymax=-Infinity,clipped=false;
+    for(let k=0;k<marca.length;k+=2){
+      const x=marca[k],y=marca[k+1];
+      mask[Math.round((y-y0)/2)*cols+Math.round((x-x0)/2)]=1;
+      xmin=Math.min(xmin,x);xmax=Math.max(xmax,x);ymin=Math.min(ymin,y);ymax=Math.max(ymax,y);
+      if(Math.hypot(x-o.x,y-o.y)>=rBusca-3)clipped=true;
+    }
+    return {x:cenX,y:cenY,area:marca.length*2,width:xmax-xmin+2,height:ymax-ymin+2,
+      source:'local',local:true,complete:false,trackable:true,quality:0,mask,cols,rows,x0,y0,clipped};
+  }
+  function ytgBuscarLocalAmplia(g,o,cw,ch){
+    // La lupa necesita ver la aproximación antes del ajuste final. Buscar
+    // el color a resolución nativa alrededor del destino, sin exigir la
+    // forma completa que puede perderse por reflejos o por la mano.
+    const radius=Math.max(8,Math.round(o.r*2.6));
+    const x0=Math.max(0,Math.round(o.x-radius)),y0=Math.max(0,Math.round(o.y-radius));
+    const w=Math.min(cw-x0,radius*2),h=Math.min(ch-y0,radius*2);
+    if(w<=2||h<=2)return null;
+    const pixels=g.getImageData(x0,y0,w,h).data,marca=[];
+    let sx=0,sy=0;
+    for(let y=0;y<h;y+=2)for(let x=0;x<w;x+=2){
+      const px=x+x0,py=y+y0;
+      if((px-o.x)**2+(py-o.y)**2>radius*radius)continue;
+      const i=(y*w+x)*4;
+      if(ytgClasifica(o.key,pixels[i],pixels[i+1],pixels[i+2])){marca.push(px,py);sx+=px;sy+=py;}
+    }
+    const n=marca.length/2,expected=Math.PI*o.r*o.r/4;
+    if(n<expected*.30||n>expected*1.9)return null;
+    const local=ytgLecturaLocal(o,marca,sx/n,sy/n,x0,y0,w,h,radius);
+    local.source='local-wide';return local;
+  }
+  function ytgCambioLocal(a,b,o){
+    if(!a?.mask||!b?.mask||a.cols!==b.cols||a.rows!==b.rows||a.x0!==b.x0||a.y0!==b.y0)return false;
+    let added=0,removed=0;
+    for(let i=0;i<a.mask.length;i++){
+      if(b.mask[i]&&!a.mask[i])added++;
+      else if(a.mask[i]&&!b.mask[i])removed++;
+    }
+    // Un traslado deja píxeles detrás y ocupa otros delante. Tapar o
+    // destapar una bola quieta, por sí solo, no cumple esa condición.
+    if(added>=2&&removed>=2)return true;
+    // Al entrar por el borde del área de búsqueda solo se ve el frente:
+    // admitir crecimiento acompañado de aproximación del centro visible.
+    return a.clipped&&b.clipped&&added>=3&&added>removed*2
+      &&Math.hypot(b.x-o.x,b.y-o.y)<Math.hypot(a.x-o.x,a.y-o.y)-.1;
+  }
+  function ytgTrasladoLocal(a,b,o){
+    if(!a?.mask||!b?.mask||a.cols!==b.cols||a.rows!==b.rows||a.x0!==b.x0||a.y0!==b.y0)return false;
+    const dx=Math.round((b.x-a.x)/2),dy=Math.round((b.y-a.y)/2);
+    if(!dx&&!dy)return false;
+    let still=0,shifted=0,count=0;
+    for(let y=0;y<a.rows;y++)for(let x=0;x<a.cols;x++){
+      if(!a.mask[y*a.cols+x])continue;
+      count++;if(b.mask[y*b.cols+x])still++;
+      const xx=x+dx,yy=y+dy;
+      if(xx>=0&&xx<b.cols&&yy>=0&&yy<b.rows&&b.mask[yy*b.cols+xx])shifted++;
+    }
+    // El dibujo del color debe encajar mejor trasladado que inmóvil.
+    // Cambios de brillo o de visibilidad sin traslado no bastan.
+    if(shifted-still>=Math.max(2,count*.015))return true;
+    return a.clipped&&b.clipped&&b.area>a.area*1.05&&ytgCambioLocal(a,b,o);
+  }
+  function ytgObservarMovimiento(found,o){
+    // Recuperar la vía local de la versión que detectaba la blanca cerca
+    // de su círculo, aunque la forma completa no pase el detector general.
+    const local=ytgMotion.wide[o.key]||ytgMotion.local[o.key];
+    if(local)return local;
+    // El verde conserva las comprobaciones independientes y estrictas.
+    const p=ytgMotion.points[o.key];
+    const options=(found[o.key]||[]).filter(c=>c.complete||c.trackable);
+    options.sort((a,b)=>{
+      const score=c=>c.quality+(p?Math.hypot(c.x-p.x,c.y-p.y)/Math.max(o.r*2,1):0);
+      return score(a)-score(b);
+    });
+    return options[0]||null;
+  }
+  function ytgFormaComparable(a,b){
+    if(!a||!b)return false;
+    return ['area','width','height'].every(k=>Number.isFinite(a[k])&&Number.isFinite(b[k])&&a[k]>0&&b[k]>0&&a[k]/b[k]>=.78&&a[k]/b[k]<=1.28);
+  }
+  function ytgMovimientoMuestra(p,c,o,cw,now){
+    const local=!!c.local,kind=local?c.source:c.complete?'full':'partial';
+    const paths=p.paths||(p.paths={});
+    let q=paths[kind],moving=false,distance=0;
+    if(!q){
+      q=paths[kind]={x:c.x,y:c.y,ax:c.x,ay:c.y,seen:now,since:now,hits:0,shape:c,anchorShape:c};
+    }else{
+      const gap=now-q.seen,previous=q.shape;
+      const stable=local
+        ? previous.source===c.source&&c.area/previous.area>=.55&&c.area/previous.area<=1.8
+        : ytgFormaComparable(previous,c);
+      const stepX=c.x-q.x,stepY=c.y-q.y,step=Math.hypot(stepX,stepY);
+      // Una pérdida prolongada o un cambio grande de superficie visible
+      // inicia otra observación: no convertir la reaparición en movimiento.
+      if(gap>1800||now-q.since>6000||!stable){q.ax=c.x;q.ay=c.y;q.since=now;q.hits=0;q.anchorShape=c;}
+      q.x=c.x;q.y=c.y;q.seen=now;q.shape=c;
+      const dx=q.x-q.ax,dy=q.y-q.ay;distance=Math.hypot(dx,dy);
+      const threshold=Math.max(cw/800*(local?.55:.8),o.r*(local?.12:c.complete?.20:.25));
+      if(stable&&gap<=1800&&step>Math.max(.10,cw/800*.06)){
+        const forward=stepX*dx+stepY*dy>0;
+        const consistent=!q.hits||stepX*q.hx+stepY*q.hy>0;
+        if(forward){
+          q.hits=consistent?q.hits+1:1;q.hx=stepX;q.hy=stepY;
+          // Comparar el recorrido acumulado con su imagen de referencia.
+          // Un paso muy pequeño puede añadir o quitar solo unos píxeles
+          // blancos: eso no debe borrar los pasos reales ya observados.
+          // Exigir también traslación del dibujo evita activar la lupa
+          // solo por tapar/destapar una bola inmóvil con la mano.
+          moving=q.hits>=2&&distance>=threshold&&(!local||(
+            ytgCambioLocal(q.anchorShape,c,o)&&ytgTrasladoLocal(q.anchorShape,c,o)));
+        }else q.hits=0;
       }
-      if(!at) continue;
-      const source=localNear?'local':'global';
-      if(!p || now-p.seen>=YTG_NEAR_HOLD_MS){
-        ytgMotion.points[key]={x:at.x,y:at.y,ax:at.x,ay:at.y,seen:now,moved:0,hits:0,amount:0,source};
+      // Una lectura idéntica o insuficiente conserva la referencia.
+      // Por sí sola no confirma movimiento ni renueva su autorización.
+    }
+    if(moving){
+      p.moved=now;p.amount=distance;q.ax=c.x;q.ay=c.y;q.since=now;q.hits=0;q.anchorShape=c;
+    }
+    return moving;
+  }
+  function ytgTrackMotion(found,objetivos,cw,now=performance.now()){
+    const events=[];
+    for(const o of objetivos){
+      const key=o.key,c=ytgObservarMovimiento(found,o);
+      let p=ytgMotion.points[key],visit=ytgMotion.near[key];
+      const released=!!(p?.wasPlaced&&!ytGuia.puestas[key]);
+      if(ytGuia.puestas[key])delete ytgMotion.near[key];
+      if(!c){
+        // Una lectura perdida no borra el avance lento ya observado.
+        if(p){p.visible=false;p.wasPlaced=!!ytGuia.puestas[key];}
         continue;
       }
-      p.seen=now;
-      // No confundir el salto entre dos detectores con movimiento de la bola.
-      if(p.source!==source){p.x=p.ax=at.x;p.y=p.ay=at.y;p.hits=0;p.source=source;continue;}
-      p.x=(p.x+at.x)/2;p.y=(p.y+at.y)/2;
-      const distance=Math.hypot(p.x-p.ax,p.y-p.ay);
-      // Se acumula el desplazamiento desde un punto fijo: un ajuste lento
-      // también cuenta. Dos lecturas confirman el cambio frente al ruido.
-      const threshold=near
-        ? Math.max(cw/800*.8,o.r*(ytgMotion.focus===key?.10:.25))
-        : Math.max(cw/800*1.5,o.r*.70);
-      if(distance>threshold){
-        if(++p.hits>=2){p.moved=now;p.amount=distance;p.ax=p.x;p.ay=p.y;p.hits=0;}
-      }else{p.hits=0;}
+      const distanceToTarget=Math.hypot(c.x-o.x,c.y-o.y);
+      if(!p){
+        p=ytgMotion.points[key]={x:c.x,y:c.y,seen:now,moved:0,amount:0,samples:1,visible:true,paths:{},full:c.complete?c:null,fullHits:0};
+      }else{
+        p.samples=now-p.seen<=1800?p.samples+1:1;
+        p.x=c.x;p.y=c.y;p.seen=now;p.visible=true;
+      }
+      const moved=ytgMovimientoMuestra(p,c,o,cw,now);
+      // El juez puede retirar el verde una lectura después de que el
+      // seguimiento haya confirmado el traslado. Conservar esa evidencia.
+      if(!ytGuia.puestas[key]&&(moved||(released&&p.moved>0&&now-p.moved<=1800)))events.push({key,amount:p.amount/o.r});
+      p.wasPlaced=!!ytGuia.puestas[key];
+      if(ytGuia.puestas[key])continue;
+      if((p.samples>=2||p.moved>0)&&distanceToTarget<=o.r*(visit?2.8:2.4)){
+        if(!visit)visit=ytgMotion.near[key]={entered:now,seen:now,away:false};
+        visit.seen=now;visit.away=false;visit.farHits=0;
+      }else if(visit&&distanceToTarget>o.r*3.2){
+        visit.farHits=(visit.farHits||0)+1;
+        if(visit.farHits>=2)visit.away=true;
+      }
     }
-    const recent=objetivos.filter(o=>{
-      const p=ytgMotion.points[o.key];return !ytGuia.puestas[o.key]&&p&&p.moved>0&&now-p.moved<3500&&now-p.seen<YTG_NEAR_HOLD_MS;
-    });
-    recent.sort((a,b)=>{
-      const pa=ytgMotion.points[a.key],pb=ytgMotion.points[b.key];
-      return pb.moved-pa.moved || (a.key===ytgMotion.active?-1:b.key===ytgMotion.active?1:pb.amount-pa.amount);
-    });
-    ytgMotion.active=recent.length?recent[0].key:null;
-    if(entry&&entry.at>ytgMotion.intentAt){ytgMotion.focus=entry.key;ytgMotion.intentAt=entry.at;}
-    const active=ytgMotion.active,p=active&&ytgMotion.points[active];
-    if(p&&p.moved>ytgMotion.intentAt){ytgMotion.focus=active;ytgMotion.intentAt=p.moved;}
-    // No volver a una bola quieta mientras la nueva elegida sigue visible,
-    // aunque aún esté lejos de su círculo y su movimiento se haya detenido.
-    const focused=ytgMotion.points[ytgMotion.focus];
-    if(!active&&(!focused||now-focused.seen>=YTG_NEAR_HOLD_MS||ytGuia.puestas[ytgMotion.focus])){
-      const local=objetivos.filter(o=>!ytGuia.puestas[o.key]&&ytgMotion.near[o.key]&&now-ytgMotion.near[o.key].seen<YTG_NEAR_HOLD_MS);
-      local.sort((a,b)=>ytgMotion.near[b.key].entered-ytgMotion.near[a.key].entered);
-      if(local.length) ytgMotion.focus=local[0].key;
+    const focused=ytgMotion.focus,focusedVisit=focused&&ytgMotion.near[focused];
+    if(focused&&(ytGuia.puestas[focused]||focusedVisit?.away)){
+      // Alejar una bola libera la selección; no se queda dueña de una
+      // lupa invisible ni obliga a la siguiente a superar un umbral mayor.
+      ytgMotion.focus=null;ytgMotion.layout=null;
     }
+    if(ytgMotion.focus&&now-(ytgMotion.points[ytgMotion.focus]?.moved||-Infinity)>YTG_NEAR_HOLD_MS)ytgMotion.focus=null;
+    const eligible=e=>!ytGuia.puestas[e.key]&&!ytgMotion.near[e.key]?.away;
+    const fresh=events.filter(eligible);
+    fresh.sort((a,b)=>b.amount-a.amount);
+    // La bola anterior no recibe prioridad automática: cuentan los
+    // desplazamientos confirmados, con la misma sensibilidad para todas.
+    let chosen=fresh[0];
+    ytgMotion.active=chosen?chosen.key:null;
+    if(chosen){
+      if(ytgMotion.layout&&ytgMotion.layout.key!==chosen.key)ytgMotion.layout=null;
+      ytgMotion.focus=chosen.key;ytgMotion.intentAt=now;ytgMotion.started=true;
+    }
+    // Estar quieta junto a un círculo nunca selecciona una bola.
   }
-  function ytgUpdateMotion(source,H,objetivos){
-    let found={};
-    try{found=ytgFindMovingBalls(source,H,objetivos);}catch{}
+  function ytgUpdateMotion(source,H,objetivos,found){
+    if(!found){try{found=ytgFindMovingBalls(source,H,objetivos);}catch{found={};}}
     ytgTrackMotion(found,objetivos,source.width);
   }
   function ytgElegirLupa(objetivos){
     const key=ytgMotion.focus,visit=key&&ytgMotion.near[key];
-    // Tolerar una ocultación breve por la mano sin perder el microajuste.
-    // Una nueva bola con movimiento confirmado conserva la prioridad.
-    if(!visit || ytGuia.puestas[key] || performance.now()-visit.seen>=YTG_NEAR_HOLD_MS) return null;
+    // Conservar la selección y el recuadro ante una ocultación, sin
+    // confundirla con una salida observada de la zona de colocación.
+    const p=key&&ytgMotion.points[key];
+    if(!visit||visit.away||ytGuia.puestas[key]||!p||!p.moved||performance.now()-p.moved>YTG_NEAR_HOLD_MS)return null;
     return objetivos.find(o=>o.key===key)||null;
   }
   function ytgEncuadreLupaBase(o,cw,ch){
@@ -22632,48 +22837,24 @@ function drawStartMarks(){
   }
 
   function ytgEncuadreLupa(o,cw,ch){
-    // Recuadro un 20 % mayor que el compacto anterior. Se conserva el
-    // zoom aumentado ya aprobado: las bolas no se hacen más pequeñas.
+    // Conservar las dimensiones y el aumento aprobados. El destino queda
+    // exactamente en el centro; la bola se acerca a él dentro de la imagen.
     const base=ytgEncuadreLupaBase(o,cw,ch);
-    const escala=base.escala*1.20,{ball,letra}=base;
+    const escala=base.escala*1.20;
     const bw=base.bw*1.20,bh=base.bh*1.20;
     const rw=bw/escala,rh=bh/escala;
-    const rb=o.r*1.2,rt=o.r+14/escala;
-    const limitar=(v,min,max)=>Math.max(min,Math.min(max,v));
-    const eje=(p,t,lado)=>{
-      const inicio=Math.min(p-rb,t-rt),fin=Math.max(p+rb,t+rt);
-      const caben=fin-inicio<=lado;
-      const min=caben?fin-lado:p+rb-lado,max=caben?inicio:p-rb;
-      // Centrar en la bola. Cuando no caben ambas figuras completas,
-      // acercar el destino al campo visible, conservando la bola entera.
-      const ideal=(caben?p:(p+t)/2)-lado/2;
-      return {pos:limitar(ideal,min,max),min,max};
-    };
-    const ex=eje(ball.x,o.x,rw),ey=eje(ball.y,o.y,rh);
-    let rx0=ex.pos,ry0=ey.pos;
-    // Aprovechar el margen disponible para dejar libre la letra de la
-    // esquina. Estos desplazamientos respetan los límites de cada eje.
-    const labelRight=letra+14,labelBottom=letra+12;
-    const puntos=[{p:ball,r:rb*escala},{p:o,r:rt*escala}];
-    const invasion=(x,y)=>puntos.reduce((s,{p,r})=>{
-      const px=(p.x-x)*escala,py=(p.y-y)*escala;
-      const d=Math.hypot(px-limitar(px,6,labelRight),py-limitar(py,3,labelBottom));
-      return s+Math.max(0,r-d);
-    },0);
-    let mejor={x:rx0,y:ry0,error:invasion(rx0,ry0),mov:0};
-    if(mejor.error>0){
-      for(const fx of [0,.5,1])for(const fy of [0,.5,1]){
-        const x=rx0+(ex.min-rx0)*fx,y=ry0+(ey.min-ry0)*fy;
-        const error=invasion(x,y),mov=Math.hypot(x-rx0,y-ry0);
-        if(error<mejor.error-1e-6 || (Math.abs(error-mejor.error)<1e-6&&mov<mejor.mov)) mejor={x,y,error,mov};
-      }
-      rx0=mejor.x;ry0=mejor.y;
-    }
+    const rx0=o.x-rw/2,ry0=o.y-rh/2;
+    // No desplazar el recorte para seguir la bola ni para acomodar letras.
+    // ytgLoupeLayout conserva este encuadre y el recuadro durante el ajuste.
     return {...base,bw,bh,escala,rx0,ry0,rw,rh};
   }
 
   function ytgLoupeLayout(objetivos,cw,ch){
-    const o=ytgElegirLupa(objetivos);if(!o){ytgMotion.layout=null;return null;}
+    const o=ytgElegirLupa(objetivos);if(!o)return null;
+    // Fijar panel, dimensiones y recorte al abrir esta bola. El video
+    // continúa en vivo, pero ni el marco ni el destino persiguen la bola.
+    const prev=ytgMotion.layout;
+    if(prev&&prev.key===o.key&&prev.cw===cw&&prev.ch===ch&&prev.o.x===o.x&&prev.o.y===o.y&&prev.o.r===o.r)return prev;
     const now=performance.now(),margin=Math.max(8,cw/90);
     const encuadre=ytgEncuadreLupa(o,cw,ch);
     const {bw,bh,compacto}=encuadre;
@@ -22706,12 +22887,6 @@ function drawStartMarks(){
       }
       return {critical,other};
     };
-    const prev=ytgMotion.layout;
-    // Conservar la posición del panel aunque cambie un poco el margen
-    // necesario: el acercamiento lento no debe hacerlo saltar de sitio.
-    const candidate=prev&&prev.key===o.key&&prev.cw===cw&&prev.ch===ch?makeBox(prev.x,prev.y,prev.position):null;
-    const previous=candidate&&score(candidate);
-    if(previous&&!previous.critical&&!previous.other) {ytgMotion.layout=candidate;return candidate;}
     const choices=[];
     // Más posiciones que las nueve antiguas; el rótulo puede ir dentro si
     // no cabe fuera. Si la mesa está ocupada, priman la bola en ajuste y
@@ -22727,8 +22902,6 @@ function drawStartMarks(){
       Math.hypot(b.box.x+bw/2-o.x,b.box.y+bh/2-o.y)-Math.hypot(a.box.x+bw/2-o.x,a.box.y+bh/2-o.y));
     const best=choices[0];
     if(!best){ytgMotion.layout=null;return null;}
-    // Evitar saltos por variaciones pequeñas del centro detectado.
-    if(previous&&previous.critical<=best.critical&&previous.other<=best.other) {ytgMotion.layout=candidate;return candidate;}
     ytgMotion.layout=best.box;return best.box;
   }
   function ytgPintarLupa(g, v, cw, ch, objetivos){
@@ -22764,7 +22937,7 @@ function drawStartMarks(){
     g.strokeStyle = '#ffb347';
     g.beginPath(); g.arc(c.x, c.y, tolL, 0, Math.PI * 2); g.stroke();
     g.setLineDash([]);
-    const cen = ytGuia.centroides[o.key];
+    const cen = ytGuia.centroides[o.key] || ytgMotion.local[o.key] || ytgMotion.wide[o.key];
     if(cen){
       const p = EN(cen);
       g.fillStyle = '#ffb347';
@@ -22907,7 +23080,7 @@ function drawStartMarks(){
     }
     const apertura = ++ytGuia.apertura;
     ytgPlaceReadyCancel();
-    ytgMotionReset();
+    ytgMotionReset(true);
     ytgEstado("Tavan kamerası açılıyor…");
     try{
       ytGuia.audio = ytGuia.audio || new (window.AudioContext || window.webkitAudioContext)();
@@ -22929,7 +23102,7 @@ function drawStartMarks(){
     ytgCompactarCabecera(true);
     ytgEstado('Her topu kendi dairesine koyun: kehribar neredeyse demektir (biraz ince ayar yapın), sesli yeşil ise tam demektir.');
     if(ytGuia.colorNote) ids('ytPlaceEstado').append(' ' + ytGuia.colorNote);
-    ytGuia.timer = setInterval(ytgMuestrear, 450);
+    ytGuia.timer = setInterval(ytgMuestrear, 150);
     ytgPintar();
   }
 
