@@ -22524,73 +22524,124 @@ function drawStartMarks(){
       const key=keys[color-1],o=objetivos.find(o=>o.key===key),r=o.r*scale,area=Math.PI*r*r,bw=xmax-xmin+1,bh=ymax-ymin+1;
       if(n<Math.max(5,area*.18)||n>area*1.9||bw<r*.6||bh<r*.6||bw>r*3||bh>r*3||Math.max(bw/bh,bh/bw)>2||n/(bw*bh)<.35) continue;
       const complete=n>=area*.55&&n<=area*1.55&&bw>=r*1.45&&bh>=r*1.45&&bw<=r*2.6&&bh<=r*2.6&&Math.max(bw/bh,bh/bw)<=1.4&&n/(bw*bh)>=.55;
-      found[key].push({x:sx/n/scale,y:sy/n/scale,quality:Math.abs(Math.log(n/area))+Math.abs(Math.log(bw/bh)),complete});
+      // Seguimiento parcial: nunca se usa este criterio para dar el verde.
+      const trackable=n>=area*.32&&bw>=r*1.05&&bh>=r*1.05&&Math.max(bw/bh,bh/bw)<=1.65&&n/(bw*bh)>=.48;
+      found[key].push({x:sx/n/scale,y:sy/n/scale,quality:Math.abs(Math.log(n/area))+Math.abs(Math.log(bw/bh)),complete,trackable,area:n/(scale*scale),width:bw/scale,height:bh/scale});
     }
     return found;
+  }
+  function ytgObservarMovimiento(found,o){
+    // Seguir admite una visión parcial razonable. La comprobación de
+    // colocación sigue usando exclusivamente ytgObservacionBola (complete).
+    const p=ytgMotion.points[o.key];
+    const options=(found[o.key]||[]).filter(c=>c.complete||c.trackable);
+    options.sort((a,b)=>{
+      const score=c=>c.quality+(p?Math.hypot(c.x-p.x,c.y-p.y)/Math.max(o.r*2,1):0);
+      return score(a)-score(b);
+    });
+    return options[0]||null;
+  }
+  function ytgFormaComparable(a,b){
+    if(!a||!b)return false;
+    return ['area','width','height'].every(k=>Number.isFinite(a[k])&&Number.isFinite(b[k])&&a[k]>0&&b[k]>0&&a[k]/b[k]>=.78&&a[k]/b[k]<=1.28);
+  }
+  function ytgMovimientoMuestra(p,c,o,cw,now){
+    // Conservar recorridos separados para vistas completas y parciales.
+    // Así alternar mano / bola visible no borra el avance ni convierte el
+    // cambio de centro aparente entre siluetas en un movimiento real.
+    const kind=c.complete?'full':'partial';
+    const paths=p.paths||(p.paths={});
+    let q=paths[kind],moving=false,distance=0;
+    if(!q){
+      q=paths[kind]={x:c.x,y:c.y,ax:c.x,ay:c.y,seen:now,hits:0,shape:c};
+    }else{
+      const gap=now-q.seen,stable=ytgFormaComparable(q.shape,c);
+      const stepX=c.x-q.x,stepY=c.y-q.y,step=Math.hypot(stepX,stepY);
+      if(gap>3000||!stable){q.ax=c.x;q.ay=c.y;q.hits=0;}
+      q.x=c.x;q.y=c.y;q.seen=now;q.shape=c;
+      const dx=q.x-q.ax,dy=q.y-q.ay;distance=Math.hypot(dx,dy);
+      const threshold=Math.max(cw/800*.8,o.r*(c.complete?.20:.25));
+      if(stable&&gap<=3000&&step>Math.max(.12,cw/800*.08)){
+        const forward=stepX*dx+stepY*dy>0;
+        const consistent=!q.hits||stepX*q.hx+stepY*q.hy>0;
+        if(forward){
+          q.hits=consistent?q.hits+1:1;q.hx=stepX;q.hy=stepY;
+          moving=q.hits>=2&&distance>=threshold;
+        }else q.hits=0;
+      }
+    }
+    // Confirmar traslados amplios hechos entre lecturas, incluso bajo la
+    // mano, comparando dos vistas completas con la última posición fiable.
+    let fullShift=0;
+    if(c.complete){
+      fullShift=p.full&&ytgFormaComparable(p.full,c)?Math.hypot(c.x-p.full.x,c.y-p.full.y):0;
+      p.fullHits=fullShift>=o.r*.65?(p.fullHits||0)+1:0;
+      if(p.fullHits>=2)moving=true;
+      if(!p.full)p.full=c;
+    }
+    if(moving){
+      p.moved=now;p.amount=Math.max(distance,fullShift);q.ax=c.x;q.ay=c.y;q.hits=0;p.fullHits=0;
+      if(c.complete)p.full=c;
+    }
+    return moving;
   }
   function ytgTrackMotion(found,objetivos,cw,now=performance.now()){
     const events=[];
     for(const o of objetivos){
-      const key=o.key,c=ytgObservacionBola(found,o,now);
+      const key=o.key,c=ytgObservarMovimiento(found,o);
       let p=ytgMotion.points[key],visit=ytgMotion.near[key];
-      if(ytGuia.puestas[key]) delete ytgMotion.near[key];
+      const released=!!(p?.wasPlaced&&!ytGuia.puestas[key]);
+      if(ytGuia.puestas[key])delete ytgMotion.near[key];
       if(!c){
-        // Conservar la última posición fiable y la selección. Desaparecer
-        // y reaparecer en el mismo sitio nunca genera una nueva intención.
-        if(p){p.visible=false;p.samples=0;p.hits=0;}
+        // Una lectura perdida no borra el avance lento ya observado.
+        if(p){p.visible=false;p.wasPlaced=!!ytGuia.puestas[key];}
         continue;
       }
+      const distanceToTarget=Math.hypot(c.x-o.x,c.y-o.y);
       if(!p){
-        p=ytgMotion.points[key]={x:c.x,y:c.y,ax:c.x,ay:c.y,seen:now,moved:0,hits:0,amount:0,samples:1,visible:true};
+        p=ytgMotion.points[key]={x:c.x,y:c.y,seen:now,moved:0,amount:0,samples:1,visible:true,paths:{},full:c.complete?c:null,fullHits:0};
       }else{
-        const continuous=p.visible&&now-p.seen<=1100;
-        p.samples=continuous?p.samples+1:1;
-        if(!continuous)p.hits=0;
+        p.samples=now-p.seen<=1800?p.samples+1:1;
         p.x=c.x;p.y=c.y;p.seen=now;p.visible=true;
-        const dx=p.x-p.ax,dy=p.y-p.ay,distance=Math.hypot(dx,dy);
-        // Acumular desde un punto fijo permite detectar ajustes lentos.
-        // Otra bola necesita un desplazamiento mayor y tres lecturas
-        // completas coherentes antes de interrumpir la lupa seleccionada.
-        const other=ytgMotion.focus&&ytgMotion.focus!==key;
-        const threshold=Math.max(cw/800*.8,o.r*(other?.45:.10));
-        if(distance>threshold){
-          const consistent=!p.hits || dx*p.hx+dy*p.hy>0;
-          p.hits=consistent?p.hits+1:1;p.hx=dx;p.hy=dy;
-          if(p.hits>=3&&p.samples>=3){
-            p.moved=now;p.amount=distance;p.ax=p.x;p.ay=p.y;p.hits=0;
-            if(!ytGuia.puestas[key])events.push({key,amount:distance/o.r});
-          }
-        }else{p.hits=0;}
       }
+      const moved=ytgMovimientoMuestra(p,c,o,cw,now);
+      // El juez puede retirar el verde una lectura después de que el
+      // seguimiento haya confirmado el traslado. Conservar esa evidencia.
+      if(!ytGuia.puestas[key]&&(moved||(released&&p.moved>0&&now-p.moved<=1800)))events.push({key,amount:p.amount/o.r});
+      p.wasPlaced=!!ytGuia.puestas[key];
       if(ytGuia.puestas[key])continue;
-      const distance=Math.hypot(c.x-o.x,c.y-o.y);
-      if(p.samples>=2&&distance<=o.r*(visit?2.8:2.4)){
+      if((p.samples>=2||p.moved>0)&&distanceToTarget<=o.r*(visit?2.8:2.4)){
         if(!visit)visit=ytgMotion.near[key]={entered:now,seen:now,away:false};
         visit.seen=now;visit.away=false;visit.farHits=0;
-      }else if(visit&&distance>o.r*3.2){
+      }else if(visit&&distanceToTarget>o.r*3.2){
         visit.farHits=(visit.farHits||0)+1;
         if(visit.farHits>=2)visit.away=true;
       }
     }
-    if(ytgMotion.focus&&ytGuia.puestas[ytgMotion.focus]){
-      ytgMotion.focus=null;ytgMotion.layout=null;ytgMotion.intentAt=now;
+    const focused=ytgMotion.focus,focusedVisit=focused&&ytgMotion.near[focused];
+    if(focused&&(ytGuia.puestas[focused]||focusedVisit?.away)){
+      // Alejar una bola libera la selección; no se queda dueña de una
+      // lupa invisible ni obliga a la siguiente a superar un umbral mayor.
+      ytgMotion.focus=null;ytgMotion.layout=null;
     }
-    // Reaparecer, perder visibilidad o perder el verde no son órdenes de
-    // cambio. Solo un desplazamiento confirmado puede quitar el foco.
-    const current=events.find(e=>e.key===ytgMotion.focus);
-    events.sort((a,b)=>b.amount-a.amount);
-    const chosen=current||events[0];
+    const eligible=e=>!ytGuia.puestas[e.key]&&!ytgMotion.near[e.key]?.away;
+    const fresh=events.filter(eligible);
+    fresh.sort((a,b)=>b.amount-a.amount);
+    // La bola anterior no recibe prioridad automática: cuentan los
+    // desplazamientos confirmados, con la misma sensibilidad para todas.
+    let chosen=fresh[0];
+    if(!chosen&&!ytgMotion.focus){
+      const recent=objetivos.map(o=>({key:o.key,p:ytgMotion.points[o.key]}))
+        .filter(e=>eligible(e)&&e.p?.moved>0&&now-e.p.moved<=2400&&e.p.visible);
+      recent.sort((a,b)=>b.p.moved-a.p.moved);
+      if(recent.length)chosen=recent[0];
+    }
     ytgMotion.active=chosen?chosen.key:null;
     if(chosen){
       if(ytgMotion.focus!==chosen.key)ytgMotion.layout=null;
       ytgMotion.focus=chosen.key;ytgMotion.intentAt=now;ytgMotion.started=true;
-    }else if(!ytgMotion.focus&&!ytgMotion.started){
-      // Al abrir la guía se permite iniciar junto a un destino, incluso
-      // sin velocidad apreciable. Esto nunca desplaza una lupa ya activa.
-      const near=objetivos.filter(o=>!ytGuia.puestas[o.key]&&ytgMotion.near[o.key]&&!ytgMotion.near[o.key].away&&ytgMotion.points[o.key]?.visible);
-      near.sort((a,b)=>Math.hypot(ytgMotion.points[a.key].x-a.x,ytgMotion.points[a.key].y-a.y)/a.r-Math.hypot(ytgMotion.points[b.key].x-b.x,ytgMotion.points[b.key].y-b.y)/b.r);
-      if(near.length){ytgMotion.focus=near[0].key;ytgMotion.intentAt=now;ytgMotion.started=true;}
     }
+    // Estar quieta junto a un círculo nunca selecciona una bola.
   }
   function ytgUpdateMotion(source,H,objetivos,found){
     if(!found){try{found=ytgFindMovingBalls(source,H,objetivos);}catch{found={};}}
@@ -22598,8 +22649,8 @@ function drawStartMarks(){
   }
   function ytgElegirLupa(objetivos){
     const key=ytgMotion.focus,visit=key&&ytgMotion.near[key];
-    // Durante una ocultación mantener la vista en vivo en el mismo sitio.
-    // Solo una salida observada de la zona oculta la lupa de esta bola.
+    // Conservar la selección y el recuadro ante una ocultación, sin
+    // confundirla con una salida observada de la zona de colocación.
     if(!visit||visit.away||ytGuia.puestas[key])return null;
     return objetivos.find(o=>o.key===key)||null;
   }
