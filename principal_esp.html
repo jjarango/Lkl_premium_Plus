@@ -22204,9 +22204,12 @@ function drawStartMarks(){
     ytgFinal.token++;
     ytGuia.gloria=0;
   }
-  function ytgFinalReset(){
+  function ytgFinalReset(nuevaSesion=false){
     ytgFinalCancelar();
-    ytgFinal.exactas={};ytgFinal.celebrada=false;
+    ytgFinal.exactas={};
+    // Solo iniciar otra guía habilita la fanfarria. Recalibrar, perder
+    // una lectura o recolocar una bola dentro de esta guía no la rearma.
+    if(nuevaSesion)ytgFinal.celebrada=false;
   }
   function ytgFinalLista(now=performance.now()){
     return ytGuia.activa&&['white','yellow','red'].every(key=>
@@ -22359,8 +22362,7 @@ function drawStartMarks(){
         ytGuia.desvios[o.key] = fuera ? (ytGuia.desvios[o.key] || 0) + 1 : 0;
         if(ytGuia.desvios[o.key] >= 3){
           ytGuia.puestas[o.key] = false;
-          // Solo un desplazamiento confirmado permite otra fanfarria.
-          ytgFinal.celebrada=false;
+          // Retirar el verde no habilita otra fanfarria en esta sesión.
           delete ytgFinal.exactas[o.key];
           ytGuia.firmes[o.key] = 0;
           ytGuia.ausencias[o.key] = 0;
@@ -22529,16 +22531,27 @@ function drawStartMarks(){
   // La lupa responde a actividad reciente, sin alterar el juez de colocación.
   const YTG_NEAR_HOLD_MS = 2400;
   const ytgMotion={canvas:null,points:{},near:{},active:null,focus:null,intentAt:-Infinity,layout:null,observed:{},verified:{},local:{},wide:{},judgedAt:0,started:false};
-  function ytgMotionReset(){
-    ytgFinalReset();
+  function ytgMotionReset(nuevaSesion=false){
+    ytgFinalReset(nuevaSesion);
     ytgMotion.points={};ytgMotion.near={};ytgMotion.active=null;ytgMotion.focus=null;
     ytgMotion.intentAt=-Infinity;ytgMotion.layout=null;ytgMotion.observed={};ytgMotion.verified={};ytgMotion.local={};ytgMotion.wide={};ytgMotion.judgedAt=0;ytgMotion.started=false;
   }
   function ytgObservacionBola(found,o,now=performance.now()){
-    // Para cambiar de bola o retirar un verde se exige un cuerpo de bola
-    // suficientemente completo. Una fracción bajo la mano no es movimiento.
-    const p=ytgMotion.points[o.key];
-    const options=(found[o.key]||[]).filter(c=>c.complete);
+    // La lectura del destino tiene prioridad sobre otra mancha del mismo
+    // color. Una bola parcialmente visible no debe cambiar de identidad
+    // porque otro objeto claro sí parezca una silueta completa.
+    const p=ytgMotion.points[o.key],local=ytgMotion.local[o.key];
+    let options=(found[o.key]||[]).filter(c=>c.complete);
+    if(local){
+      const compatibles=options.filter(c=>Math.hypot(c.x-local.x,c.y-local.y)<=o.r*.55);
+      if(compatibles.length)options=compatibles;
+      else if(Math.hypot(local.x-o.x,local.y-o.y)<=o.r*.6){
+        // Sigue habiendo color de bola junto al destino, pero ninguna
+        // silueta completa compatible. Es una lectura incompleta; no es
+        // evidencia de que la bola saltó a otra zona de la mesa.
+        return null;
+      }
+    }
     options.sort((a,b)=>{
       const score=c=>c.quality+(p?Math.hypot(c.x-p.x,c.y-p.y)/Math.max(o.r*3,1):0);
       return score(a)-score(b);
@@ -23084,7 +23097,7 @@ function drawStartMarks(){
     }
     const apertura = ++ytGuia.apertura;
     ytgPlaceReadyCancel();
-    ytgMotionReset();
+    ytgMotionReset(true);
     ytgEstado('Abriendo la cámara cenital…');
     try{
       ytGuia.audio = ytGuia.audio || new (window.AudioContext || window.webkitAudioContext)();
