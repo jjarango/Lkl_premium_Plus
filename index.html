@@ -478,6 +478,16 @@
 @media(prefers-reduced-motion:reduce){
   .authorCard img{animation:none;transform:scale(1)}
 }
+.tutorialNav{display:flex;align-items:center;justify-content:center;gap:13px;flex-wrap:wrap;margin:27px auto 25px}
+.tutorialNav a{display:inline-flex;align-items:center;justify-content:center;gap:15px;min-height:54px;border-radius:11px;text-decoration:none;font-size:16px;font-weight:700;line-height:1.3;padding:15px 25px;background:#182333;color:#fff4dc;border:1px solid #766445}
+.tutorialNav a:first-child{background:linear-gradient(120deg,#ffe0a5,#edc075);border-color:#f3ca81;color:#101721;box-shadow:0 5px 35px #cca5571c}
+.tutorialNav a:hover{transform:translateY(-2px);filter:brightness(1.09)}.languages{scroll-margin-top:86px}.hero{padding-top:40px}.tableFig{margin-top:24px}
+@media(max-width:560px){.tutorialNav a{width:100%;font-size:15px}.hero{padding-top:28px}}
+ .tutorialNav .langPick{position:relative;display:inline-flex;align-items:center;justify-content:center;border:1px solid #766445;background:#182333;border-radius:10px;min-height:54px;padding:0 12px;gap:9px;color:#f6d79f}
+.langPick select{border:none;appearance:auto;background:#182333;color:#fff1d8;font:600 15px/1.4 "Segoe UI",sans-serif;max-width:100%;padding:8px 2px;cursor:pointer}
+.tutorialNav .langPick:focus-within{outline:2px solid #f2c783}
+.languageCard .action{min-width:0;gap:8px;white-space:normal;overflow-wrap:anywhere}.action span:first-child{min-width:0}
+@media(max-width:560px){.tutorialNav{display:grid;grid-template-columns:1fr;gap:10px}.tutorialNav .langPick{min-height:43px;justify-self:center}.tutorialNav a{min-width:0;padding:12px}.languageCard .action{height:auto}}
 </style>
 </head>
 <body>
@@ -492,6 +502,7 @@
 <div class="eyebrow">INTERNATIONAL ACCESS</div>
 <h1>El cálculo de tres bandas, convertido en una <em>mesa virtual</em></h1>
 <p class="lede">Un asistente digital gratuito y multilingüe para estudiar, visualizar y practicar sistemas de billar a tres bandas.</p>
+<nav class="tutorialNav" aria-label="LKL Premium Plus"><a id="startCourse" href="tutorial_espanol.html" target="_blank" rel="noopener"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16"><path fill="currentColor" d="M2 1L15 8 2 15Z"/></svg><span>Tutorial interactivo en español</span><span aria-hidden="true">↗</span></a><label class="langPick"><svg width="18" height="18" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.6" fill="none" aria-hidden="true"><circle cx="12" cy="12" r="10"/><ellipse cx="12" cy="12" rx="4.5" ry="10"/><path d="M2 12H22"/></svg><select id="chooseLanguage" aria-label="Idioma · Language"><option lang="es" value="es">Español</option><option lang="en" value="en">English</option><option lang="ko" value="ko">한국어</option><option lang="zh" value="zh">简体中文</option><option lang="ru" value="ru">Русский</option><option lang="tr" value="tr">Türkçe</option><option lang="vi" value="vi">Tiếng Việt</option><option lang="fr" value="fr">Français</option></select></label><a id="openApps" href="#idiomas">Abrir aplicación ↓</a></nav>
 <div aria-label="Multilingual description" class="multilingualLine">
 <span lang="es">Asistente digital para billar a tres bandas</span>
 <span aria-hidden="true">·</span>
@@ -545,7 +556,7 @@
 </figcaption>
 </figure>
 </header>
-<section aria-labelledby="language-title" class="languages wrap">
+<section aria-labelledby="language-title" id="idiomas" class="languages wrap">
 <div class="sectionIntro">
 <h2 id="language-title">Seleccione su idioma</h2>
 <p>Español · English · 한국어 · 简体中文 · Русский · Türkçe · Tiếng Việt · Français</p>
@@ -567,7 +578,7 @@
 <p class="description">Calcule, visualice y practique sistemas de ataque sobre una mesa profesional.</p>
 <div class="buttonStack">
 <a class="action primary" href="principal_esp.html" rel="noopener" target="_blank"><span>Abrir aplicación</span><span class="arrow">→</span></a>
-<a class="action" href="dequevaesto_es.html" rel="noopener" target="_blank"><span>¿De qué va esto?</span><span class="arrow">→</span></a>
+<a class="action" href="tutorial_espanol.html" rel="noopener" target="_blank"><span>Tutorial interactivo</span><span class="arrow">↗</span></a>
 </div>
 </article>
 <article class="languageCard" data-lang="en" lang="en"><div aria-label="United States and United Kingdom" class="flagGroup">
@@ -606,7 +617,7 @@
 <p class="description">Calculate, visualize and practice aiming systems on a professional table.</p>
 <div class="buttonStack">
 <a class="action primary" href="principal_eng.html" rel="noopener" target="_blank"><span>Open application</span><span class="arrow">→</span></a>
-<a class="action" href="dequevaesto_eng.html" rel="noopener" target="_blank"><span>What's this about?</span><span class="arrow">→</span></a>
+<a class="action" href="tutorial_ingles.html" rel="noopener" target="_blank"><span>Interactive tutorial</span><span class="arrow">↗</span></a>
 </div>
 </article>
 <article class="languageCard" data-lang="ko" lang="ko-KR"><div aria-label="South Korea" class="flagGroup">
@@ -633,7 +644,7 @@
 <p class="description">프로 규격 테이블에서 조준 시스템을 계산하고 시각화하며 연습합니다.</p>
 <div class="buttonStack">
 <a class="action primary" href="principal_kor.html" rel="noopener" target="_blank"><span>앱 열기</span><span class="arrow">→</span></a>
-<a class="action" href="dequevaesto_ko.html" rel="noopener" target="_blank"><span>이게 뭔가요?</span><span class="arrow">→</span></a>
+<a class="action" href="tutorial_coreano.html" rel="noopener" target="_blank"><span>대화형 튜토리얼</span><span class="arrow">↗</span></a>
 </div>
 </article>
 <article class="languageCard" data-lang="zh" lang="zh-CN"><div aria-label="China" class="flagGroup">
@@ -655,7 +666,7 @@
 <p class="description">在专业球台上计算、可视化并练习瞄准系统。</p>
 <div class="buttonStack">
 <a class="action primary" href="principal_chino.html" rel="noopener" target="_blank"><span>打开应用</span><span class="arrow">→</span></a>
-<a class="action" href="dequevaesto_chi.html" rel="noopener" target="_blank"><span>这是什么？</span><span class="arrow">→</span></a>
+<a class="action" href="tutorial_chino.html" rel="noopener" target="_blank"><span>互动教程</span><span class="arrow">↗</span></a>
 </div>
 </article>
 <article class="languageCard" data-lang="ru" lang="ru"><div aria-label="Russia" class="flagGroup">
@@ -674,7 +685,7 @@
 <p class="description">Рассчитывайте, визуализируйте и отрабатывайте системы прицеливания на профессиональном столе.</p>
 <div class="buttonStack">
 <a class="action primary" href="principal_ruso.html" rel="noopener" target="_blank"><span>Открыть приложение</span><span class="arrow">→</span></a>
-<a class="action" href="dequevaesto_ru.html" rel="noopener" target="_blank"><span>Что это такое?</span><span class="arrow">→</span></a>
+<a class="action" href="tutorial_ruso.html" rel="noopener" target="_blank"><span>Интерактивное руководство</span><span class="arrow">↗</span></a>
 </div>
 </article>
 <article class="languageCard" data-lang="tr" lang="tr"><div aria-label="Türkiye" class="flagGroup">
@@ -694,7 +705,7 @@
 <p class="description">Profesyonel masada nişan sistemlerini hesaplayın, görselleştirin ve çalışın.</p>
 <div class="buttonStack">
 <a class="action primary" href="principal_turco.html" rel="noopener" target="_blank"><span>Uygulamayı aç</span><span class="arrow">→</span></a>
-<a class="action" href="dequevaesto_tr.html" rel="noopener" target="_blank"><span>Bu ne?</span><span class="arrow">→</span></a>
+<a class="action" href="tutorial_turco.html" rel="noopener" target="_blank"><span>Etkileşimli eğitim</span><span class="arrow">↗</span></a>
 </div>
 </article>
 <article class="languageCard" data-lang="vi" lang="vi"><div aria-label="Vietnam" class="flagGroup">
@@ -712,7 +723,7 @@
 <p class="description">Tính toán, hình dung và luyện các hệ thống ngắm trên bàn chuyên nghiệp.</p>
 <div class="buttonStack">
 <a class="action primary" href="principal_viet.html" rel="noopener" target="_blank"><span>Mở ứng dụng</span><span class="arrow">→</span></a>
-<a class="action" href="dequevaesto_vi.html" rel="noopener" target="_blank"><span>Đây là gì?</span><span class="arrow">→</span></a>
+<a class="action" href="tutorial_vietnamita.html" rel="noopener" target="_blank"><span>Hướng dẫn tương tác</span><span class="arrow">↗</span></a>
 </div>
 </article>
 <article class="languageCard" data-lang="fr" lang="fr"><div aria-label="France" class="flagGroup">
@@ -731,7 +742,7 @@
 <p class="description">Calculez, visualisez et travaillez les systèmes de visée sur une table de compétition.</p>
 <div class="buttonStack">
 <a class="action primary" href="principal_fran.html" rel="noopener" target="_blank"><span>Ouvrir l’application</span><span class="arrow">→</span></a>
-<a class="action" href="dequevaesto_fra.html" rel="noopener" target="_blank"><span>De quoi s’agit-il ?</span><span class="arrow">→</span></a>
+<a class="action" href="tutorial_frances.html" rel="noopener" target="_blank"><span>Tutoriel interactif</span><span class="arrow">↗</span></a>
 </div>
 </article>
 </div>
@@ -790,6 +801,22 @@
                     ? "fr"
                     : "en";
 
+      const languages={"es": ["tutorial_espanol.html", "Tutorial interactivo en español", "Abrir aplicación"], "en": ["tutorial_ingles.html", "Interactive tutorial in English", "Open app"], "ko": ["tutorial_coreano.html", "한국어 대화형 튜토리얼", "앱 열기"], "zh": ["tutorial_chino.html", "中文互动教程", "打开应用"], "ru": ["tutorial_ruso.html", "Интерактивное руководство на русском", "Открыть приложение"], "tr": ["tutorial_turco.html", "Türkçe etkileşimli eğitim", "Uygulamayı aç"], "vi": ["tutorial_vietnamita.html", "Hướng dẫn tương tác bằng tiếng Việt", "Mở ứng dụng"], "fr": ["tutorial_frances.html", "Tutoriel interactif en français", "Ouvrir l’application"]};
+      const select=document.getElementById("chooseLanguage");
+      const launch=document.getElementById("startCourse"),apps=document.getElementById("openApps");
+      function refresh(){
+        const [url,caption,app]=languages[select.value];launch.href=url;
+        launch.querySelector("span").textContent=caption;launch.lang=apps.lang=select.value;
+        apps.textContent=app+" ↓";
+        const card=document.querySelector('[data-lang="'+select.value+'"]');
+        for(const other of document.querySelectorAll('.languageCard')){
+          other.classList.toggle("preferred",other===card);
+          if(other===card)other.setAttribute("aria-current","true");else other.removeAttribute("aria-current");
+        }
+        apps.onclick=e=>{e.preventDefault();card.scrollIntoView({block:"center",behavior:matchMedia('(prefers-reduced-motion: reduce)').matches?'instant':'smooth'});card.querySelector('a').focus({preventScroll:true})}
+      }
+      select.value=key;select.onchange=refresh;refresh();
+      if(location.protocol==='file:')for(const a of document.querySelectorAll('a[href^="principal_"]'))a.href="https://jjarango.github.io/Lkl_premium_Plus/"+a.getAttribute('href');
       const card = document.querySelector(`[data-lang="${key}"]`);
       if (card) {
         card.classList.add("preferred");
